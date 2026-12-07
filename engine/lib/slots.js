@@ -14,6 +14,9 @@
  * workspace.provider: script hands all of this to a project's own pool
  * script instead (claim must print the slot path as its last line).
  *
+ * With --run-dir, claim also records { slot, path, branch } as the run journal's
+ * workspace and sets its stage to CLAIMED.
+ *
  * CLI (prints JSON, exit 0 ok / 1 error):
  *   node slots.js claim   --repo <checkout> --task <KEY> --branch <name> [--run-dir <dir>]
  *   node slots.js release --repo <checkout> --slot <slot-N>
@@ -183,7 +186,20 @@ function claimScript(cfg, { task, branch }) {
 
 /* ------------------------------------------------------------------ dispatch */
 
-function claim(cfg, opts) { return cfg.workspace.provider === 'script' ? claimScript(cfg, opts) : claimBuiltin(cfg, opts); }
+function claim(cfg, opts) {
+  const r = cfg.workspace.provider === 'script' ? claimScript(cfg, opts) : claimBuiltin(cfg, opts);
+  // Record the slot in the run's journal here, so the model never has to copy a
+  // (Windows) path into hand-written JSON: the write and push guards read it.
+  if (r.ok && opts.runDir) {
+    const jp = path.join(opts.runDir, 'journal.json');
+    const j = readJson(jp, {}) || {};
+    j.workspace = { slot: r.slot, path: r.path, branch: r.branch };
+    j.stage = 'CLAIMED';
+    writeJson(jp, j);
+    r.journal = 'workspace recorded';
+  }
+  return r;
+}
 function release(cfg, slotName) {
   if (cfg.workspace.provider === 'script') { runScript(cfg, cfg.workspace.script.release, { slot: slotName }); return { ok: true, slot: slotName, released: true }; }
   return releaseBuiltin(cfg, slotName);

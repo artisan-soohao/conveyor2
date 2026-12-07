@@ -100,12 +100,9 @@ Render the task as plain text and invoke the `conveyor-classify` agent.
 node "$E/lib/slots.js" claim --repo "<project repo>" --task "<KEY>" --branch "<task.json branch>" --run-dir "$CONVEYOR2_RUN_DIR"
 ```
 
-It prints `{ ok, slot, path, branch, created, setup_ran }`. Then immediately:
-
-```bash
-node "$E/skills/run/lib/journal.js" set workspace '{"slot":"<slot>","path":"<path>","branch":"<branch>"}'
-node "$E/skills/run/lib/journal.js" set stage CLAIMED
-```
+It prints `{ ok, slot, path, branch, created, setup_ran }` and records the
+slot as the journal's `workspace` (stage CLAIMED) itself. Do not set
+`workspace` by hand: a path copied into JSON loses its backslashes on Windows.
 
 The write and push guards use `workspace.path` and `workspace.branch`: until
 they are set you cannot write a file or push anything.

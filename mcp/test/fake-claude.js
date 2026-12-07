@@ -26,7 +26,10 @@ const g = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8' }).tr
 const mode = task.resume ? 'resume' : (/crash/.test(task.text || '') ? 'crash' : /gate/.test(task.text || '') ? 'gate' : 'pr');
 const claim = JSON.parse(execFileSync(process.execPath, [path.join(ENGINE, 'lib', 'slots.js'), 'claim', '--repo', cfg.project.repo,
   '--task', task.key, '--branch', task.branch, '--run-dir', runDir], { encoding: 'utf8' }));
-save({ ...j(), guardrails_verified: 'fake', workspace: { slot: claim.slot, path: claim.path, branch: claim.branch }, stage: 'CLAIMED' });
+// slots.js claim --run-dir records the workspace itself; fail loudly if it did not.
+const ws = j().workspace || {};
+if (ws.path !== claim.path || ws.branch !== task.branch || j().stage !== 'CLAIMED') { console.error('claim did not record the workspace'); process.exit(3); }
+save({ ...j(), guardrails_verified: 'fake' });
 
 if (mode === 'gate') {
   save({ ...j(), stage: 'PLAN_GATE', outcome: { status: 'waiting_plan_approval', summary: 'plan posted', pr_url: null } });
