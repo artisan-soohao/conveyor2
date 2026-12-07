@@ -137,11 +137,11 @@ Notes from the 2026-12-07 design chat. ✅ = decided, ❓ = still open.
   `npx github:...` from the private repo). Placeholder: `@artisan/conveyor2-mcp`.
 - ❓ **Whether the Desktop Code tab reads `claude_desktop_config.json` or
   Claude Code's own MCP list.** To verify when testing.
-- ❓ **GitHub repo for conveyor2.0**: not created yet.
+- ✅ **GitHub repo**: github.com/artisan-soohao/conveyor2 (private).
 
 ## Where things stand (2026-12-07)
 
-Built and tested locally, not committed to any remote, not published:
+Built, tested, and pushed to github.com/artisan-soohao/conveyor2 (private). Not published to npm.
 
 ```
 conveyor2.0/
@@ -159,9 +159,16 @@ conveyor2.0/
 Tests: guardrails 88, slots 18, MCP end-to-end 26, review engine suite, plugin
 manifest: all passing (`npm test`).
 
+Proven with the real `claude` on 2026-12-07: `setup` added the MCP to Claude
+Code and Desktop, and a real task on a throwaway GitHub repo
+(artisan-soohao/conveyor2-sandbox) went to an open, proven PR in 4 minutes with
+its slot freed.
+
 Not done yet:
-- A real run against a real project with the real `claude` (only a fake one so
-  far).
-- `setup` has not been run on this machine (it edits your Claude config).
+- `conveyor_doctor` only runs the tests if `stages.test.probe` is set, so a
+  broken test command can still pass doctor.
+- The journal's `stage` is not kept current during a run, so
+  `conveyor_status` can show a stale stage.
+- Your own global Claude Code hooks also fire inside background runs.
 - The agents' prompts still use KB examples; they work, but read as KB-flavoured.
 - The open questions above.

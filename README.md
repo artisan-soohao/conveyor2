@@ -12,7 +12,7 @@ Needs Node 18+, git, Git Bash on Windows, and the `claude` CLI signed in. To ope
 PRs it uses `gh` (GitHub) or `glab` (GitLab), signed in.
 
 ```bash
-git clone <this repo> ~/conveyor2 && cd ~/conveyor2
+git clone https://github.com/artisan-soohao/conveyor2.git ~/conveyor2 && cd ~/conveyor2
 node mcp/cli.js setup            # adds the MCP to Claude Code and Claude Desktop
 ```
 
