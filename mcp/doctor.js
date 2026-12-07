@@ -58,6 +58,9 @@ function doctor({ repo, runGuardrailSuite = true }) {
   const remote = cfg.scm.remote;
   if (git(['ls-remote', '--exit-code', '--heads', remote, cfg.scm.base], repo, { allowFail: true }) !== null) ok('remote', `${remote}/${cfg.scm.base} is reachable`);
   else block('remote', `cannot reach ${remote}/${cfg.scm.base}`, 'check the remote, your network and git credentials');
+  const url = git(['remote', 'get-url', remote], repo, { allowFail: true }) || '';
+  const hostOk = cfg.scm.provider === 'github' ? /github/i.test(url) : /gitlab/i.test(url);
+  if (url && !hostOk) warn('remote', `${remote} is ${url}, which does not look like ${cfg.scm.provider}`, 'PRs are opened with gh/glab against this remote; runs will end as needs_help if that fails');
   if (cfg.scm.provider === 'github') {
     const gh = which('gh');
     if (!gh) warn('pr', 'gh (GitHub CLI) not found', 'install gh and run gh auth login, or have a GitHub MCP connected');

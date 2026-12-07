@@ -147,7 +147,7 @@ function init({ repo, answers = {}, overwrite = false }) {
   const answered = Object.keys(a);
   return {
     written: true, path: p, stack: d.stack, guessed: d.guessed,
-    questions: d.questions.filter(x => !answered.some(k => x.includes(k))),
+    questions: d.questions.filter(x => !answered.some(k => x.includes(k) || x.includes(k.replace('_', '.')))),
     problems: config.problems(cfg),
     next: 'Review the file, commit .conveyor/config.yml, then run conveyor_doctor.',
   };
