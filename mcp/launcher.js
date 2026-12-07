@@ -1,0 +1,125 @@
+#!/usr/bin/env node
+'use strict';
+/*
+ * The detached process that owns one background run.
+ *
+ *   node launcher.js <run-dir>
+ *
+ * 1. Starts headless Claude Code with the bundled engine as its plugin and
+ *    CONVEYOR2_RUN_DIR set, which is what arms the guardrail hooks.
+ * 2. Enforces a wall-clock limit.
+ * 3. When Claude exits, reads the outcome the run skill recorded, frees the
+ *    slot if the work is safe (pushed, or none was written), records the final
+ *    state, and sends the desktop notification.
+ *
+ * Started detached by the MCP server, so it outlives the server and the chat.
+ */
+const fs = require('fs');
+const path = require('path');
+const { spawn, spawnSync } = require('child_process');
+const { readJson, writeJson, git, IS_WIN } = require('../engine/lib/common');
+const slots = require('../engine/lib/slots');
+const notify = require('./notify');
+
+const runDir = path.resolve(process.argv[2] || '');
+const runFile = path.join(runDir, 'run.json');
+const run = readJson(runFile, null);
+if (!run) { process.stderr.write(`launcher: no run.json in ${runDir}\n`); process.exit(1); }
+const cfg = readJson(path.join(runDir, 'resolved-config.json'), {});
+const update = patch => writeJson(runFile, { ...readJson(runFile, run), ...patch });
+
+update({ state: 'running', launcher_pid: process.pid });
+
+const PROMPT = `Run the Conveyor 2 task in the run dir (${runDir}) using the conveyor2 run skill. ` +
+  'Follow that skill exactly, from the launch check to recording the outcome.';
+const slotsRoot = cfg.workspace && cfg.workspace.slots && cfg.workspace.slots.root;
+const addDirs = [runDir, slotsRoot].filter(Boolean);
+for (const d of addDirs) fs.mkdirSync(d, { recursive: true });
+
+const claudeArgs = ['--plugin-dir', run.engine];
+for (const d of addDirs) claudeArgs.push('--add-dir', d);
+claudeArgs.push('--permission-mode', 'bypassPermissions', '-p', PROMPT);
+
+// CONVEYOR2_CLAUDE may point at a .js stand-in (tests) or a .cmd shim.
+let cmd = run.claude, args = claudeArgs, shell = false;
+if (/\.js$/i.test(cmd)) { args = [cmd, ...claudeArgs]; cmd = process.execPath; }
+else if (IS_WIN && /\.(cmd|bat)$/i.test(cmd)) { shell = true; cmd = `"${cmd}"`; args = claudeArgs.map(a => `"${String(a).replace(/"/g, '\\"')}"`); }
+
+const log = fs.openSync(path.join(runDir, 'claude.log'), 'a');
+fs.writeSync(log, `[launcher] ${new Date().toISOString()} starting: ${run.claude} (cwd ${run.repo})\n`);
+const child = spawn(cmd, args, {
+  cwd: run.repo, shell, windowsHide: true, stdio: ['ignore', log, log],
+  env: { ...process.env, CONVEYOR2_RUN_DIR: runDir, MSYS_NO_PATHCONV: '1' },
+});
+update({ claude_pid: child.pid });
+
+const limitMin = (cfg.runner && cfg.runner.hard_timeout_minutes) || 120;
+let timedOut = false;
+const timer = setTimeout(() => {
+  timedOut = true;
+  fs.writeSync(log, `\n[launcher] hard timeout after ${limitMin} minutes; stopping the run\n`);
+  if (IS_WIN) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F']);
+  else try { child.kill('SIGTERM'); } catch { }
+}, limitMin * 60000);
+
+child.on('error', e => { fs.writeSync(log, `\n[launcher] could not start claude: ${e.message}\n`); finish(null, e); });
+child.on('exit', code => finish(code, null));
+
+let finished = false;
+function finish(code, err) {
+  if (finished) return;
+  finished = true;
+  clearTimeout(timer);
+  const j = readJson(path.join(runDir, 'journal.json'), {});
+  let outcome = j.outcome || null;
+  if (!outcome) {
+    outcome = {
+      status: 'interrupted',
+      summary: err ? `could not start Claude Code: ${err.message}`
+        : timedOut ? `stopped after the ${limitMin}-minute limit` : `Claude Code exited (code ${code}) without recording an outcome`,
+      pr_url: null,
+    };
+  }
+
+  // Free the slot only when nothing in it can be lost.
+  const ws = j.workspace || {};
+  let slotReleased = false, slotNote = null;
+  const freeing = ['pr_opened', 'needs_detail', 'plan_rejected', 'env_failed', 'blocked'].includes(outcome.status)
+    || (outcome.status === 'needs_help' && outcome.pr_url);
+  if (ws.slot && freeing) {
+    const safe = slotIsSafe(ws);
+    if (safe === true) {
+      try { slots.release(cfg, ws.slot); slotReleased = true; } catch (e) { slotNote = `could not free ${ws.slot}: ${e.message}`; }
+    } else slotNote = `kept ${ws.slot}: ${safe}`;
+  } else if (ws.slot) {
+    slotNote = `kept ${ws.slot} (${outcome.status}${outcome.status === 'waiting_plan_approval' ? '' : ': work may be in it'})`;
+  }
+
+  update({
+    state: outcome.status === 'interrupted' ? 'interrupted' : 'finished',
+    finished_at: new Date().toISOString(), exit_code: code, outcome,
+    slot: ws.slot || null, slot_released: slotReleased, slot_note: slotNote,
+  });
+  fs.writeSync(log, `\n[launcher] ${new Date().toISOString()} finished: ${outcome.status}${slotNote ? ` (${slotNote})` : ''}\n`);
+
+  const sent = notify.runFinished({ key: run.key, outcome, enabled: !(cfg.notify && cfg.notify.desktop === false) });
+  update({ notified: sent });
+  process.exit(0);
+}
+
+/* True if the slot holds nothing that isn't on the remote; otherwise a reason. */
+function slotIsSafe(ws) {
+  if (!ws.path || !fs.existsSync(ws.path)) return true;
+  try {
+    const dirty = git(['status', '--porcelain', '--untracked-files=no'], ws.path, { allowFail: true });
+    if (dirty) return 'it has uncommitted changes';
+    const remote = (cfg.scm && cfg.scm.remote) || 'origin';
+    const base = cfg.scm && cfg.scm.base;
+    const pushed = git(['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${ws.branch}`], ws.path, { allowFail: true });
+    const ahead = git(['rev-list', '--count', pushed ? `${remote}/${ws.branch}..HEAD` : `${remote}/${base}..HEAD`], ws.path, { allowFail: true });
+    if (ahead && parseInt(ahead, 10) > 0) return `it has ${ahead} commit(s) not on the remote`;
+    return true;
+  } catch (e) {
+    return `could not check it (${e.message})`;
+  }
+}

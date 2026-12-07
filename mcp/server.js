@@ -1,0 +1,209 @@
+'use strict';
+/*
+ * Conveyor 2 MCP server: the front door. Stdio JSON-RPC (newline-delimited),
+ * no dependencies. Works the same whether Claude Code or Claude Desktop starts it.
+ *
+ * Tools: conveyor_start, conveyor_status, conveyor_approve_plan, conveyor_init,
+ * conveyor_doctor. The actual work happens in a detached background Claude Code
+ * run (see launcher.js); these tools return immediately.
+ */
+const fs = require('fs');
+const path = require('path');
+const readline = require('readline');
+const config = require('../engine/lib/config');
+const runs = require('./runs');
+const { init } = require('./init');
+const { doctor, format } = require('./doctor');
+const slots = require('../engine/lib/slots');
+const { readJson } = require('../engine/lib/common');
+const pkg = require('../package.json');
+
+const PROTOCOL = '2025-06-18';
+
+/* Which project? The tool's repo argument, else the folder the server was
+ * started in (Claude Code starts it in the project), else CONVEYOR_DEFAULT_REPO
+ * (Claude Desktop chat has no project folder). */
+function resolveRepo(arg) {
+  const tries = [arg, process.cwd(), process.env.CONVEYOR_DEFAULT_REPO].filter(Boolean);
+  for (const t of tries) {
+    const p = path.resolve(String(t).replace(/^~(?=$|[\\/])/, require('os').homedir()));
+    if (!fs.existsSync(p)) { if (t === arg) throw new Error(`folder not found: ${arg}`); continue; }
+    const root = config.repoRoot(p);
+    if (root) return root;
+    if (t === arg) throw new Error(`${arg} is not inside a git repository`);
+  }
+  throw new Error('which project? Pass repo (the project folder), open Claude Code inside the project, or set CONVEYOR_DEFAULT_REPO in the MCP config.');
+}
+
+const TOOLS = [
+  {
+    name: 'conveyor_start',
+    description: 'Start working on a task in the background, all the way to an open pull request: plan, implement, tests, proof-checked review, push, PR. ' +
+      'Use when the user names a task to work on ("work on KB-123", "start task: add CSV export to orders"). Returns at once with a run id; ' +
+      'the user gets a desktop notification (and a Jira comment) when the PR is open or the run needs help.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task: { type: 'string', description: 'A ticket key (e.g. KB-123) or a plain-text description of the work.' },
+        repo: { type: 'string', description: 'The project folder. Optional in Claude Code (defaults to the current project).' },
+      },
+      required: ['task'],
+    },
+  },
+  {
+    name: 'conveyor_status',
+    description: 'Show a Conveyor run: its stage, outcome, PR link, slot and recent log. With no run_id, list recent runs on this machine.',
+    inputSchema: { type: 'object', properties: { run_id: { type: 'string' } } },
+  },
+  {
+    name: 'conveyor_approve_plan',
+    description: 'Approve the plan of a run that is waiting for plan approval (only in projects that set stages.plan.approval: gated), and continue it.',
+    inputSchema: { type: 'object', properties: { run_id: { type: 'string' } }, required: ['run_id'] },
+  },
+  {
+    name: 'conveyor_init',
+    description: 'Set up Conveyor for a project: work out its .conveyor/config.yml from the repo (test command, base branch, slot setup) and write it. ' +
+      'Returns what was guessed and any questions for the user; call again with answers and overwrite: true to apply them.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repo: { type: 'string' },
+        overwrite: { type: 'boolean', description: 'Replace an existing config.' },
+        answers: {
+          type: 'object',
+          description: 'Values to use instead of guesses.',
+          properties: {
+            tracker: { type: 'string', enum: ['none', 'jira'] },
+            scm_provider: { type: 'string', enum: ['github', 'gitlab'] },
+            base: { type: 'string' },
+            protected: { type: 'array', items: { type: 'string' } },
+            branch_template: { type: 'string' },
+            slots: { type: 'integer', minimum: 1, maximum: 10 },
+            test_command: { type: 'string' },
+            test_cwd: { type: 'string' },
+            setup: { type: 'array', items: { type: 'string' } },
+            copy: { type: 'array', items: { type: 'string' } },
+            no_slot_database: { type: 'boolean' },
+            plan_approval: { type: 'string', enum: ['auto', 'gated'] },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: 'conveyor_doctor',
+    description: 'Check that this machine and project are ready for Conveyor runs: claude CLI, git, PR tool sign-in, config, slots, test probe, guardrails.',
+    inputSchema: { type: 'object', properties: { repo: { type: 'string' } } },
+  },
+];
+
+function describeRun(r, detail) {
+  const o = r.outcome || {};
+  const lines = [
+    `Run ${r.id}`,
+    `  task:    ${r.key}${r.text ? ` — ${r.text.slice(0, 120)}` : ''}`,
+    `  project: ${r.repo}`,
+    `  branch:  ${r.branch}`,
+    `  state:   ${r.state}${r.stage ? ` (stage ${r.stage})` : ''}`,
+  ];
+  if (o.status) lines.push(`  outcome: ${o.status}${o.summary ? ` — ${o.summary}` : ''}`);
+  if (o.pr_url) lines.push(`  PR:      ${o.pr_url}`);
+  if (r.slot || (r.workspace && r.workspace.slot)) lines.push(`  slot:    ${r.slot || r.workspace.slot}${r.slot_released ? ' (freed)' : r.slot_note ? ` (${r.slot_note})` : ''}`);
+  lines.push(`  started: ${r.started_at}${r.finished_at ? `, finished ${r.finished_at}` : ''}`);
+  if (detail) {
+    const rev = runs.lastReview(r.dir);
+    if (rev && Array.isArray(rev.items)) {
+      lines.push('', 'Review ledger:');
+      for (const i of rev.items) lines.push(`  ${i.id} ${String(i.status).padEnd(10)} ${String(i.title || i.claim || '').slice(0, 90)}`);
+    }
+    const tail = runs.logTail(r.dir);
+    if (tail) lines.push('', 'Recent log:', tail);
+    lines.push('', `Run folder: ${r.dir}`);
+  }
+  return lines.join('\n');
+}
+
+const handlers = {
+  conveyor_start({ task, repo }) {
+    const root = resolveRepo(repo);
+    const r = runs.start({ repo: root, task });
+    return `Started ${r.key} in the background (run ${r.id}).\n` +
+      `Branch ${r.branch}, project ${r.repo}.\n` +
+      'It will plan, implement, test, review and open a PR on its own. You will get a desktop notification when it finishes; ' +
+      'use conveyor_status to follow it.';
+  },
+  conveyor_status({ run_id }) {
+    if (run_id) return describeRun(runs.current(runs.findRun(run_id)), true);
+    const list = runs.allRuns().slice(0, 10).map(runs.current);
+    if (!list.length) return 'No Conveyor runs on this machine yet. Start one with conveyor_start.';
+    return list.map(r => describeRun(r, false)).join('\n\n');
+  },
+  conveyor_approve_plan({ run_id }) {
+    const r = runs.approvePlan(run_id);
+    return `Plan approved. ${r.key} continues in the background as run ${r.id}.`;
+  },
+  conveyor_init({ repo, overwrite, answers }) {
+    const root = resolveRepo(repo);
+    const res = init({ repo: root, overwrite: !!overwrite, answers: answers || {} });
+    if (!res.written) return `${res.message}\n${res.problems.length ? 'Problems:\n- ' + res.problems.join('\n- ') : 'It has no problems.'}`;
+    const out = [`Wrote ${res.path} (${res.stack} project).`, '', 'Worked out from the repo:', ...res.guessed.map(g => `- ${g}`)];
+    if (res.questions.length) out.push('', 'Needs an answer from you:', ...res.questions.map(x => `- ${x}`));
+    if (res.problems.length) out.push('', 'Still missing (runs will refuse until fixed):', ...res.problems.map(x => `- ${x}`));
+    out.push('', res.next);
+    return out.join('\n');
+  },
+  conveyor_doctor({ repo }) {
+    let root = null;
+    try { root = resolveRepo(repo); } catch (e) { if (repo) throw e; }
+    return format(doctor({ repo: root }));
+  },
+};
+
+function send(msg) { process.stdout.write(JSON.stringify(msg) + '\n'); }
+
+function handle(msg) {
+  const { id, method, params } = msg;
+  const reply = result => { if (id !== undefined && id !== null) send({ jsonrpc: '2.0', id, result }); };
+  const error = (code, message) => { if (id !== undefined && id !== null) send({ jsonrpc: '2.0', id, error: { code, message } }); };
+  switch (method) {
+    case 'initialize':
+      return reply({
+        protocolVersion: (params && params.protocolVersion) || PROTOCOL,
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: { name: 'conveyor', version: pkg.version },
+        instructions: 'Conveyor works a task in the background through to an open pull request. When the user names a task to work on, call conveyor_start. ' +
+          'A project needs a .conveyor/config.yml first (conveyor_init). Runs report back by desktop notification; conveyor_status shows progress.',
+      });
+    case 'ping': return reply({});
+    case 'tools/list': return reply({ tools: TOOLS });
+    case 'tools/call': {
+      const name = params && params.name;
+      const h = handlers[name];
+      if (!h) return error(-32602, `unknown tool ${name}`);
+      try {
+        return reply({ content: [{ type: 'text', text: h((params && params.arguments) || {}) }] });
+      } catch (e) {
+        return reply({ content: [{ type: 'text', text: `Conveyor: ${e.message}` }], isError: true });
+      }
+    }
+    case 'resources/list': return reply({ resources: [] });
+    case 'prompts/list': return reply({ prompts: [] });
+    default:
+      if (method && method.startsWith('notifications/')) return undefined;
+      return error(-32601, `method not found: ${method}`);
+  }
+}
+
+function serve() {
+  const rl = readline.createInterface({ input: process.stdin });
+  rl.on('line', line => {
+    if (!line.trim()) return;
+    let msg;
+    try { msg = JSON.parse(line); } catch { return send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }); }
+    for (const m of Array.isArray(msg) ? msg : [msg]) handle(m);
+  });
+  rl.on('close', () => process.exit(0));
+}
+
+module.exports = { serve, handlers, TOOLS, resolveRepo };
+if (require.main === module) serve();

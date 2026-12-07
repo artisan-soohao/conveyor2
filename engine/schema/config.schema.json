@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "conveyor2/config.schema.json",
+  "title": "Conveyor 2 project config (.conveyor/config.yml)",
+  "description": "Everything specific to one repository. conveyor_init writes it; commit it. Only scm.base, scm.provider and stages.test.command are required: everything else has a default.",
+  "type": "object",
+  "required": ["scm", "stages"],
+  "additionalProperties": false,
+  "properties": {
+    "version": { "const": 2 },
+
+    "project": {
+      "type": "object",
+      "description": "Filled in by Conveyor; you normally leave it out.",
+      "properties": {
+        "slug": { "type": "string" },
+        "repo": { "type": "string" }
+      }
+    },
+
+    "runner": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hard_timeout_minutes": { "type": "integer", "minimum": 5, "maximum": 480, "default": 120,
+          "description": "Wall clock for one background run, enforced by the launcher, not the model." }
+      }
+    },
+
+    "tracker": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "provider": { "enum": ["none", "jira"], "default": "none",
+          "description": "none: tasks are given as text. jira: tasks may be given as issue keys." },
+        "states": {
+          "type": "object",
+          "description": "Jira transition names. null skips that transition.",
+          "additionalProperties": false,
+          "properties": {
+            "claimed": { "type": ["string", "null"] },
+            "pr_open": { "type": ["string", "null"] },
+            "needs_human": { "type": ["string", "null"] }
+          }
+        }
+      }
+    },
+
+    "scm": {
+      "type": "object",
+      "required": ["provider", "base"],
+      "additionalProperties": false,
+      "properties": {
+        "provider": { "enum": ["github", "gitlab"] },
+        "remote": { "type": "string", "default": "origin" },
+        "base": { "type": "string", "description": "Tasks branch from here; PRs target it unless pr.target says otherwise." },
+        "protected": { "type": "array", "items": { "type": "string" },
+          "description": "Branches (or glob patterns) a run can never push to. base is always added." },
+        "branch_template": { "type": "string", "default": "conveyor/{task}",
+          "description": "{task} is the issue key or a generated TASK-xxxxxx id." },
+        "pr": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "target": { "type": "string", "description": "The only branch a PR may be opened into. Defaults to base." },
+            "reviewers": { "type": "array", "items": { "type": "string" } }
+          }
+        }
+      }
+    },
+
+    "workspace": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "provider": { "enum": ["slots", "script"], "default": "slots" },
+        "slots": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "count": { "type": "integer", "minimum": 1, "maximum": 10, "default": 2,
+              "description": "How many tasks can run at once in this project." },
+            "root": { "type": "string", "description": "Where slots live. Default ~/.conveyor2/slots/<project>." },
+            "copy": { "type": "array", "items": { "type": "string" },
+              "description": "Untracked files copied from your checkout into each new slot, e.g. .env." },
+            "env": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["file", "set"],
+              "properties": {
+                "file": { "type": "string" },
+                "set": { "type": "object", "additionalProperties": { "type": "string" },
+                  "description": "Keys overridden per slot. {n}, {slot} and {project} are filled in, e.g. DB_DATABASE: shop_slot{n}." }
+              }
+            },
+            "setup": { "type": "array", "items": { "type": "string" },
+              "description": "Run in a slot when it is created, after a failed setup, or when a lockfile changes." },
+            "lockfiles": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "script": {
+          "type": "object",
+          "description": "Hand slots to your own pool script. claim prints the slot path as its last line.",
+          "required": ["claim", "release"],
+          "additionalProperties": false,
+          "properties": {
+            "claim": { "type": "string", "description": "{task}, {task_upper} and {branch} are filled in." },
+            "release": { "type": "string", "description": "{slot} is filled in." }
+          }
+        }
+      }
+    },
+
+    "stages": {
+      "type": "object",
+      "required": ["test"],
+      "additionalProperties": false,
+      "properties": {
+        "plan": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "approval": { "enum": ["auto", "gated"], "default": "auto",
+              "description": "gated: the run stops after planning until conveyor_approve_plan." }
+          }
+        },
+        "implement": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "skill": { "type": ["string", "null"], "description": "A skill holding your coding standards." } }
+        },
+        "review": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "skill": { "type": ["string", "null"], "description": "A skill holding your review standards." },
+            "max_fix_loops": { "type": "integer", "minimum": 0, "maximum": 5, "default": 2 }
+          }
+        },
+        "test": {
+          "type": "object",
+          "required": ["command"],
+          "additionalProperties": false,
+          "properties": {
+            "command": { "type": "string", "description": "Runs the test suite, e.g. php artisan test or npm test." },
+            "cwd": { "type": "string", "default": ".", "description": "Relative to the repo root." },
+            "probe": { "type": "string", "description": "A quick command conveyor_doctor runs to prove tests can start." },
+            "infra_signatures": { "type": "array", "items": { "type": "string" },
+              "description": "Regexes in test output that mean the environment is broken, not that a test failed." }
+          }
+        }
+      }
+    },
+
+    "autonomy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "push": { "enum": ["auto", "gated"], "default": "auto" },
+        "pr": { "enum": ["auto", "gated"], "default": "auto" }
+      }
+    },
+
+    "notify": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "desktop": { "type": "boolean", "default": true },
+        "tracker_comment": { "type": "boolean", "default": true }
+      }
+    },
+
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "stop_file": { "type": "string", "default": ".conveyor/STOP",
+          "description": "If this file exists in the repo, runs stop at the next step." }
+      }
+    },
+
+    "store": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "runs": { "type": "string", "description": "Where run folders live. Default ~/.conveyor2/runs/<project>." }
+      }
+    }
+  }
+}

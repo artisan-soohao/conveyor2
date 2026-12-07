@@ -1,0 +1,217 @@
+#!/usr/bin/env node
+'use strict';
+/*
+ * Built-in slot manager.
+ *
+ * A slot is a git worktree of the project that lives outside your checkout
+ * (default ~/.conveyor2/slots/<project>/slot-N), with its own copied .env,
+ * per-slot overrides (e.g. its own test database) and installed dependencies.
+ * A task claims a free slot, works on its own branch there, and the slot is
+ * freed when the PR is open. Slots are created lazily, up to
+ * workspace.slots.count, and reused, so dependencies are installed once per
+ * slot rather than once per task (setup re-runs only when a lockfile changes).
+ *
+ * workspace.provider: script hands all of this to a project's own pool
+ * script instead (claim must print the slot path as its last line).
+ *
+ * CLI (prints JSON, exit 0 ok / 1 error):
+ *   node slots.js claim   --repo <checkout> --task <KEY> --branch <name> [--run-dir <dir>]
+ *   node slots.js release --repo <checkout> --slot <slot-N>
+ *   node slots.js status  --repo <checkout>
+ */
+const fs = require('fs');
+const path = require('path');
+const { readJson, writeJson, sh, git, withLock, fill, hashFiles } = require('./common');
+const config = require('./config');
+
+const SETUP_TIMEOUT = 30 * 60 * 1000;
+
+function stateFile(root) { return path.join(root, 'state.json'); }
+function loadState(root) { return readJson(stateFile(root), { slots: {} }); }
+
+function vars(cfg, slotName) {
+  const n = (slotName.match(/(\d+)$/) || [])[1] || '0';
+  return { n, slot: slotName, project: cfg.project.slug };
+}
+
+function remoteRef(cfg, branch) { return `${cfg.scm.remote}/${branch}`; }
+
+function hasRef(repo, ref) {
+  return git(['rev-parse', '--verify', '--quiet', ref], repo, { allowFail: true }) !== null;
+}
+
+function setEnvValues(file, values) {
+  let text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  for (const [k, v] of Object.entries(values)) {
+    const line = `${k}=${v}`;
+    const re = new RegExp(`^${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}=.*$`, 'm');
+    text = re.test(text) ? text.replace(re, () => line) : text.replace(/\n?$/, `\n${line}\n`);
+  }
+  fs.writeFileSync(file, text);
+}
+
+/* ------------------------------------------------------------------ built-in */
+
+function claimBuiltin(cfg, { task, branch, runDir }) {
+  const s = cfg.workspace.slots;
+  const root = s.root;
+  const picked = withLock(root, () => {
+    const st = loadState(root);
+    // Resume: the same task keeps the same slot.
+    let name = Object.keys(st.slots).find(k => st.slots[k].status === 'claimed' && st.slots[k].task === task);
+    if (!name) name = Object.keys(st.slots).sort().find(k => st.slots[k].status === 'free');
+    if (!name) {
+      const used = Object.keys(st.slots).length;
+      if (used >= s.count) {
+        const e = new Error(`all ${s.count} slots are busy (${Object.values(st.slots).map(x => x.task).join(', ')}). ` +
+          'Wait for a run to finish, or raise workspace.slots.count.');
+        e.code = 'NO_FREE_SLOT';
+        throw e;
+      }
+      for (let i = 1; ; i++) if (!st.slots[`slot-${i}`]) { name = `slot-${i}`; break; }
+      st.slots[name] = { status: 'free' };
+    }
+    st.slots[name] = { ...st.slots[name], status: 'claimed', task, branch, run_dir: runDir || null,
+      claimed_at: new Date().toISOString() };
+    writeJson(stateFile(root), st);
+    return { name, entry: st.slots[name] };
+  });
+
+  const slotPath = path.join(root, picked.name);
+  try {
+    const repo = cfg.project.repo;
+    const remote = cfg.scm.remote;
+    git(['fetch', '--quiet', remote, cfg.scm.base], repo);
+    git(['fetch', '--quiet', remote, `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`], repo, { allowFail: true });
+
+    let created = false;
+    if (!fs.existsSync(path.join(slotPath, '.git'))) {
+      fs.mkdirSync(root, { recursive: true });
+      git(['worktree', 'prune'], repo, { allowFail: true });
+      git(['worktree', 'add', '--detach', slotPath, remoteRef(cfg, cfg.scm.base)], repo);
+      for (const f of s.copy || []) {
+        const from = path.join(repo, f);
+        if (fs.existsSync(from)) { fs.mkdirSync(path.dirname(path.join(slotPath, f)), { recursive: true }); fs.copyFileSync(from, path.join(slotPath, f)); }
+      }
+      created = true;
+    }
+    if (s.env && s.env.file && s.env.set) {
+      const v = vars(cfg, picked.name);
+      const values = Object.fromEntries(Object.entries(s.env.set).map(([k, x]) => [k, fill(x, v)]));
+      setEnvValues(path.join(slotPath, s.env.file), values);
+    }
+
+    // The task's branch: continue it if it exists (a resumed or retried task), else start from base.
+    git(['checkout', '--quiet', '--detach'], slotPath, { allowFail: true });
+    if (hasRef(slotPath, `refs/remotes/${remote}/${branch}`)) git(['checkout', '--quiet', '-B', branch, remoteRef(cfg, branch)], slotPath);
+    else if (picked.entry.branch === branch && hasRef(slotPath, `refs/heads/${branch}`) && picked.entry.resumable) git(['checkout', '--quiet', branch], slotPath);
+    else git(['checkout', '--quiet', '-B', branch, remoteRef(cfg, cfg.scm.base)], slotPath);
+
+    // Dependencies: install on creation, and again whenever a lockfile changed.
+    const lockHash = hashFiles(slotPath, s.lockfiles);
+    const prev = loadState(root).slots[picked.name] || {};
+    let setupRan = false;
+    if (created || !prev.setup_ok || prev.lock_hash !== lockHash) {
+      const v = vars(cfg, picked.name);
+      for (const cmd of s.setup || []) {
+        const r = sh(fill(cmd, v), { cwd: slotPath, timeout: SETUP_TIMEOUT });
+        if (r.status !== 0) {
+          throw new Error(`slot setup failed: "${cmd}" exited ${r.status}: ${((r.stderr || '') + (r.stdout || '')).trim().slice(-600)}`);
+        }
+      }
+      setupRan = true;
+    }
+    withLock(root, () => {
+      const st = loadState(root);
+      st.slots[picked.name] = { ...st.slots[picked.name], setup_ok: true, lock_hash: lockHash, resumable: true };
+      writeJson(stateFile(root), st);
+    });
+    return { ok: true, slot: picked.name, path: slotPath, branch, created, setup_ran: setupRan };
+  } catch (e) {
+    // Leave nothing half-claimed: free it, and force setup to run again next time.
+    withLock(root, () => {
+      const st = loadState(root);
+      st.slots[picked.name] = { status: 'free', setup_ok: false, last_error: e.message.slice(0, 600) };
+      writeJson(stateFile(root), st);
+    });
+    throw e;
+  }
+}
+
+function releaseBuiltin(cfg, slotName) {
+  const root = cfg.workspace.slots.root;
+  const slotPath = path.join(root, slotName);
+  if (fs.existsSync(path.join(slotPath, '.git'))) {
+    // Back to a clean, detached tree. Ignored files (vendor/, node_modules/, .env) stay: that's the point of a slot.
+    git(['checkout', '--quiet', '--detach'], slotPath, { allowFail: true });
+    git(['reset', '--quiet', '--hard'], slotPath, { allowFail: true });
+    git(['clean', '-fdq'], slotPath, { allowFail: true });
+  }
+  return withLock(root, () => {
+    const st = loadState(root);
+    const prev = st.slots[slotName] || {};
+    st.slots[slotName] = { status: 'free', setup_ok: prev.setup_ok, lock_hash: prev.lock_hash,
+      last_task: prev.task, released_at: new Date().toISOString() };
+    writeJson(stateFile(root), st);
+    return { ok: true, slot: slotName, released: prev.status === 'claimed' };
+  });
+}
+
+function statusBuiltin(cfg) {
+  const s = cfg.workspace.slots;
+  const st = loadState(s.root);
+  const list = Object.keys(st.slots).sort().map(name => ({ slot: name, path: path.join(s.root, name), ...st.slots[name] }));
+  return { ok: true, provider: 'slots', root: s.root, count: s.count, created: list.length,
+    free: list.filter(x => x.status === 'free').length + Math.max(0, s.count - list.length), slots: list };
+}
+
+/* ------------------------------------------------------------------ script hand-off */
+
+function runScript(cfg, template, v) {
+  const r = sh(fill(template, v), { cwd: cfg.project.repo, timeout: SETUP_TIMEOUT });
+  if (r.status !== 0) throw new Error(`"${fill(template, v)}" exited ${r.status}: ${((r.stderr || '') + (r.stdout || '')).trim().slice(-600)}`);
+  return (r.stdout || '').trim();
+}
+
+function claimScript(cfg, { task, branch }) {
+  const out = runScript(cfg, cfg.workspace.script.claim, { task: task.toLowerCase(), task_upper: task, branch });
+  const slotPath = out.split(/\r?\n/).filter(Boolean).pop();
+  if (!slotPath || !fs.existsSync(slotPath)) throw new Error(`pool script did not print an existing slot path (got "${slotPath}")`);
+  git(['checkout', '--quiet', '-B', branch], slotPath, { allowFail: true });
+  return { ok: true, slot: path.basename(slotPath), path: slotPath, branch, created: false, setup_ran: false };
+}
+
+/* ------------------------------------------------------------------ dispatch */
+
+function claim(cfg, opts) { return cfg.workspace.provider === 'script' ? claimScript(cfg, opts) : claimBuiltin(cfg, opts); }
+function release(cfg, slotName) {
+  if (cfg.workspace.provider === 'script') { runScript(cfg, cfg.workspace.script.release, { slot: slotName }); return { ok: true, slot: slotName, released: true }; }
+  return releaseBuiltin(cfg, slotName);
+}
+function status(cfg) {
+  if (cfg.workspace.provider === 'script') {
+    const out = cfg.workspace.script.status ? runScript(cfg, cfg.workspace.script.status, {}) : '';
+    return { ok: true, provider: 'script', output: out };
+  }
+  return statusBuiltin(cfg);
+}
+
+module.exports = { claim, release, status };
+
+if (require.main === module) {
+  const a = process.argv.slice(2);
+  const arg = n => { const i = a.indexOf(n); return i >= 0 ? a[i + 1] : null; };
+  const print = o => process.stdout.write(JSON.stringify(o, null, 2) + '\n');
+  try {
+    const repo = path.resolve(arg('--repo') || process.cwd());
+    const cfg = config.load(repo);
+    const cmd = a[0];
+    if (cmd === 'claim') print(claim(cfg, { task: arg('--task'), branch: arg('--branch'), runDir: arg('--run-dir') }));
+    else if (cmd === 'release') print(release(cfg, arg('--slot')));
+    else if (cmd === 'status') print(status(cfg));
+    else throw new Error('usage: slots.js claim|release|status --repo <checkout> ...');
+  } catch (e) {
+    print({ ok: false, code: e.code || 'ERROR', error: e.message });
+    process.exit(1);
+  }
+}

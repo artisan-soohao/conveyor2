@@ -1,0 +1,171 @@
+#!/usr/bin/env node
+'use strict';
+/*
+ * End-to-end test of the MCP server with a fake `claude`: speaks MCP over stdio,
+ * runs init/doctor/start/status/approve, and checks the detached launcher frees
+ * slots only when the work is safe on the remote.
+ * Run: node mcp/test/mcp.test.js
+ */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawn, execFileSync } = require('child_process');
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'conveyor2-mcp-'));
+const HOME = path.join(tmp, 'home');
+const CLI = path.join(__dirname, '..', 'cli.js');
+const FAKE = path.join(__dirname, 'fake-claude.js');
+let pass = 0, fail = 0;
+const check = (cond, label, extra) => { if (cond) { pass++; console.log(`  ok    ${label}`); } else { fail++; console.log(`  FAIL  ${label}${extra ? '\n        ' + String(extra).slice(0, 800) : ''}`); } };
+const g = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// A project with a remote, a test script, and an .env.
+const remote = path.join(tmp, 'remote.git');
+const repo = path.join(tmp, 'shop');
+g(['init', '-q', '--bare', '-b', 'main', remote], tmp);
+g(['clone', '-q', remote, repo], tmp);
+for (const [k, v] of [['user.email', 't@t'], ['user.name', 't'], ['core.autocrlf', 'false']]) g(['config', k, v], repo);
+fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'shop', scripts: { test: 'node --test' } }, null, 2));
+fs.writeFileSync(path.join(repo, 'package-lock.json'), '{"lockfileVersion":3}\n');
+fs.writeFileSync(path.join(repo, '.gitignore'), '.env\nnode_modules/\n');
+g(['add', '-A'], repo); g(['commit', '-qm', 'base'], repo); g(['push', '-q', 'origin', 'main'], repo);
+g(['remote', 'set-head', 'origin', 'main'], repo);
+fs.writeFileSync(path.join(repo, '.env'), 'APP_KEY=x\n');
+
+class Client {
+  constructor(cwd, env) {
+    this.p = spawn(process.execPath, [CLI], { cwd, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+    this.buf = ''; this.waiting = new Map(); this.id = 0;
+    this.p.stdout.on('data', d => {
+      this.buf += d;
+      let i;
+      while ((i = this.buf.indexOf('\n')) >= 0) {
+        const line = this.buf.slice(0, i); this.buf = this.buf.slice(i + 1);
+        if (!line.trim()) continue;
+        const m = JSON.parse(line);
+        const w = this.waiting.get(m.id); if (w) { this.waiting.delete(m.id); w(m); }
+      }
+    });
+  }
+  req(method, params) {
+    const id = ++this.id;
+    return new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error(`timeout waiting for ${method}`)), 300000);
+      this.waiting.set(id, m => { clearTimeout(t); resolve(m); });
+      this.p.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    });
+  }
+  notify(method, params) { this.p.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n'); }
+  async call(name, args) {
+    const m = await this.req('tools/call', { name, arguments: args || {} });
+    return { text: m.result.content.map(c => c.text).join('\n'), isError: !!m.result.isError };
+  }
+  close() { this.p.stdin.end(); }
+}
+
+const runJson = id => {
+  const root = path.join(HOME, 'runs');
+  for (const p of fs.readdirSync(root)) { const f = path.join(root, p, id, 'run.json'); if (fs.existsSync(f)) return JSON.parse(fs.readFileSync(f, 'utf8')); }
+  return null;
+};
+async function waitDone(id) {
+  for (let i = 0; i < 240; i++) {
+    const r = runJson(id);
+    if (r && (r.state === 'finished' || r.state === 'interrupted')) return r;
+    await sleep(500);
+  }
+  return runJson(id);
+}
+const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[1];
+
+(async () => {
+  const env = { CONVEYOR2_HOME: HOME, CONVEYOR2_CLAUDE: FAKE, CONVEYOR2_NO_NOTIFY: '1' };
+  const c = new Client(repo, env);
+
+  console.log('\nprotocol');
+  const init = await c.req('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } });
+  check(init.result && init.result.serverInfo.name === 'conveyor' && init.result.capabilities.tools, 'initialize answers with server info and tools capability');
+  c.notify('notifications/initialized', {});
+  const tl = await c.req('tools/list', {});
+  const names = tl.result.tools.map(t => t.name).sort().join(',');
+  check(names === 'conveyor_approve_plan,conveyor_doctor,conveyor_init,conveyor_start,conveyor_status', 'lists the five tools', names);
+  const bad = await c.req('nope/nope', {});
+  check(bad.error && bad.error.code === -32601, 'unknown method is a JSON-RPC error');
+
+  console.log('\nbefore setup');
+  let r = await c.call('conveyor_status');
+  check(/No Conveyor runs/.test(r.text), 'status with no runs says so');
+  r = await c.call('conveyor_start', { task: 'add a readme' });
+  check(r.isError && /conveyor_init/.test(r.text), 'start without a config points to conveyor_init', r.text);
+
+  console.log('\ninit');
+  r = await c.call('conveyor_init', {});
+  check(!r.isError && /Wrote/.test(r.text) && /test command: npm test/.test(r.text) && /scm.base: main/.test(r.text), 'init works out the test command and base branch', r.text);
+  check(/npm ci/.test(fs.readFileSync(path.join(repo, '.conveyor', 'config.yml'), 'utf8')), 'init adds dependency setup for slots');
+  check(/\.conveyor\/STOP/.test(fs.readFileSync(path.join(repo, '.gitignore'), 'utf8')), 'init ignores the STOP file');
+  r = await c.call('conveyor_init', {});
+  check(/already has/.test(r.text), 'init does not overwrite an existing config');
+  // The test repo is a bare local remote, so scm.provider is unknown; answer it.
+  r = await c.call('conveyor_init', { overwrite: true, answers: { scm_provider: 'github', setup: ['echo deps-installed > deps.txt'] } });
+  check(!/Still missing/.test(r.text), 'with answers, the config has no problems', r.text);
+  fs.appendFileSync(path.join(repo, '.gitignore'), 'deps.txt\n');
+  g(['add', '-A'], repo); g(['commit', '-qm', 'conveyor config'], repo); g(['push', '-q', 'origin', 'main'], repo);
+
+  console.log('\ndoctor');
+  r = await c.call('conveyor_doctor', {});
+  check(/READY|NOT READY/.test(r.text) && /guardrails: conformance suite: \d+ passed/.test(r.text) && /remote: origin\/main is reachable/.test(r.text), 'doctor runs the checks and the guardrail suite', r.text);
+
+  console.log('\na task all the way to a PR');
+  r = await c.call('conveyor_start', { task: 'add a changelog file' });
+  const id1 = runId(r.text);
+  check(!r.isError && id1, 'start returns at once with a run id', r.text);
+  const done1 = await waitDone(id1);
+  check(done1 && done1.state === 'finished' && done1.outcome.status === 'pr_opened', 'the background run finishes with pr_opened', JSON.stringify(done1));
+  check(done1 && done1.slot_released === true, 'the slot is freed once the branch is pushed', done1 && done1.slot_note);
+  const branches = g(['branch', '-a'], repo + '/../remote.git');
+  check(/conveyor\/task-/.test(branches), 'the task branch is on the remote', branches);
+  const argv = JSON.parse(fs.readFileSync(path.join(HOME, 'runs', fs.readdirSync(path.join(HOME, 'runs'))[0], id1, 'fake-argv.json'), 'utf8'));
+  check(argv.includes('--plugin-dir') && argv.includes('bypassPermissions') && argv.includes('-p'), 'claude is started headless with the bundled engine');
+  check(g(['rev-parse', '--abbrev-ref', 'HEAD'], repo) === 'main' && !fs.existsSync(path.join(repo, 'deps.txt')), 'your own checkout is untouched');
+  r = await c.call('conveyor_status', { run_id: id1 });
+  check(/pr_opened/.test(r.text) && /https:\/\/example\.test\/pr\//.test(r.text) && /\(freed\)/.test(r.text), 'status shows the outcome, PR link and freed slot', r.text);
+
+  console.log('\na crash keeps its slot');
+  r = await c.call('conveyor_start', { task: 'crash halfway please' });
+  const id2 = runId(r.text);
+  const done2 = await waitDone(id2);
+  check(done2 && done2.state === 'interrupted' && !done2.slot_released, 'a run that dies without an outcome is interrupted and keeps its slot', JSON.stringify(done2));
+
+  console.log('\nplan gate and approval');
+  r = await c.call('conveyor_start', { task: 'gate this plan' });
+  const id3 = runId(r.text);
+  const done3 = await waitDone(id3);
+  check(done3 && done3.outcome.status === 'waiting_plan_approval' && !done3.slot_released, 'a gated plan waits and keeps its slot', JSON.stringify(done3));
+  r = await c.call('conveyor_approve_plan', { run_id: id1 });
+  check(r.isError && /not waiting for plan approval/.test(r.text), 'approving a run that is not waiting is refused');
+  r = await c.call('conveyor_approve_plan', { run_id: id3 });
+  const id4 = runId(r.text);
+  const done4 = await waitDone(id4);
+  check(done4 && done4.outcome.status === 'pr_opened' && done4.key === done3.key && done4.slot_released, 'approval resumes the same task to a PR and frees its slot', JSON.stringify(done4));
+
+  console.log('\nslots run out');
+  // slot-1 holds the crashed task; the default config has 2 slots, so one more fits, then none.
+  const st = JSON.parse(execFileSync(process.execPath, [path.join(__dirname, '..', '..', 'engine', 'lib', 'slots.js'), 'status', '--repo', repo], { encoding: 'utf8', env: { ...process.env, ...env } }));
+  check(st.slots.filter(s => s.status === 'claimed').length === 1, 'only the crashed task still holds a slot', JSON.stringify(st.slots));
+
+  console.log('\ninputs');
+  r = await c.call('conveyor_start', { task: 'KB-12' });
+  check(r.isError && /no tracker configured/.test(r.text), 'a ticket key without a tracker is refused with a clear reason');
+  r = await c.call('conveyor_start', { task: '' });
+  check(r.isError, 'an empty task is refused');
+  r = await c.call('conveyor_start', { task: 'x', repo: path.join(tmp, 'nope') });
+  check(r.isError && /folder not found/.test(r.text), 'an unknown repo folder is refused');
+
+  c.close();
+  try { g(['worktree', 'prune'], repo); } catch { }
+  await sleep(300);
+  try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { }
+  console.log(`\n  ${pass} passed, ${fail} failed\n`);
+  process.exit(fail ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(1); });

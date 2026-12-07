@@ -1,0 +1,104 @@
+# Conveyor 2
+
+Name a task, get a pull request. Conveyor 2 is an MCP server for Claude Code and
+Claude Desktop. When you say "start KB-123" (or describe the work in plain text),
+it starts a background Claude Code run in a separate worktree that plans,
+implements, writes tests, gets the change through a proof-checked review, pushes
+its own branch and opens a PR. You review and merge the PR; Conveyor never does.
+
+## Install (once per person)
+
+Needs Node 18+, git, Git Bash on Windows, and the `claude` CLI signed in. To open
+PRs it uses `gh` (GitHub) or `glab` (GitLab), signed in.
+
+```bash
+git clone <this repo> ~/conveyor2 && cd ~/conveyor2
+node mcp/cli.js setup            # adds the MCP to Claude Code and Claude Desktop
+```
+
+`setup` writes full paths, so Claude Desktop finds `node` without your shell's
+PATH. Options: `--code` or `--desktop` (only one app), `--default-repo <folder>`
+(the project Claude Desktop uses when you don't name one), `--dry-run` (show,
+change nothing). Restart Claude Desktop afterwards.
+
+By hand instead:
+
+```bash
+claude mcp add -s user conveyor -- node /full/path/to/conveyor2/mcp/cli.js
+```
+
+```json
+{ "mcpServers": { "conveyor": { "command": "C:\\Program Files\\nodejs\\node.exe",
+  "args": ["C:\\path\\to\\conveyor2\\mcp\\cli.js"] } } }
+```
+
+It does not work in Claude Desktop's Cowork (an isolated VM with no access to
+your repos).
+
+## Set up a project (once per project)
+
+In the project, ask Claude to "set up Conveyor here" (`conveyor_init`). It reads
+the repo and writes `.conveyor/config.yml`: base branch, protected branches,
+test command, and how to build a slot (files to copy such as `.env`, a database
+name per slot, dependency install commands). Check what it guessed, commit the
+file, then ask for "conveyor doctor" (`conveyor_doctor`) until it says READY.
+
+The full set of options, with defaults, is in
+[engine/schema/config.schema.json](engine/schema/config.schema.json).
+
+## Use it
+
+| Say | Tool | What happens |
+|---|---|---|
+| "start KB-123" / "conveyor: add CSV export to orders" | `conveyor_start` | returns at once; the run carries on in the background, even if you close Claude |
+| "conveyor status" | `conveyor_status` | stage, outcome, PR link, slot, recent log |
+| "approve the plan for <run>" | `conveyor_approve_plan` | only for projects with `stages.plan.approval: gated` |
+
+When a run ends you get a desktop notification (click it to open the PR) and,
+for Jira tasks, a comment on the ticket. Outcomes:
+
+- **pr_opened**: a ready PR into `scm.pr.target`.
+- **needs_help**: code exists but something isn't proven; a draft PR titled
+  "[needs help]" says what.
+- **needs_detail / plan_rejected / env_failed / blocked**: stopped before any
+  code; no PR, the reason is in the notification and `conveyor_status`.
+
+To stop runs in a project, create `.conveyor/STOP` in it.
+
+## Slots
+
+Each project gets its own worktrees under `~/.conveyor2/slots/<project>`
+(`workspace.slots.count`, default 2), so a run never touches your checkout. A
+slot is set up once and reused; setup runs again only when a lockfile changes.
+A slot is freed when its PR is open (the branch is safe on the remote) or when a
+run stops before writing code. A run that crashes keeps its slot, and the next
+run of the same task picks it up. A project with its own pool script can use
+`workspace.provider: script` instead.
+
+## Always blocked
+
+The background run uses `bypassPermissions`, so the guardrail hooks in
+[engine/hooks](engine/hooks) are the safety net. Whatever the model decides, they
+refuse: pushing anywhere but the run's own branch (never a protected branch),
+force pushes and branch deletes, merging any PR, PRs into any branch but
+`scm.pr.target`, writing outside the slot, committing `.env` or secrets, and
+`git clean -x` / worktree surgery in the slot.
+
+## Layout
+
+```
+mcp/       the MCP server, run launcher, init/doctor/setup, notifications
+engine/    the bundled Claude Code plugin (conveyor2): run skill, agents,
+           hooks, review engine, slot manager
+```
+
+## Tests
+
+```bash
+npm test
+```
+
+Guardrails, slots, plugin manifest, the MCP end to end (with a fake `claude`),
+and the review engine.
+
+Design decisions and open questions: [DECISIONS.md](DECISIONS.md).

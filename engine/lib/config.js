@@ -1,0 +1,82 @@
+'use strict';
+/*
+ * Loads a project's .conveyor/config.yml, fills in defaults, and checks the few
+ * things a run cannot do without. Everything downstream (hooks, slots, the run
+ * skill, the MCP server) reads the resolved JSON this produces, never the YAML.
+ */
+const fs = require('fs');
+const path = require('path');
+const { resolveYaml } = require('./yaml');
+const { home, expand, projectSlug, git } = require('./common');
+
+const CONFIG_REL = path.join('.conveyor', 'config.yml');
+
+function repoRoot(dir) {
+  try { return path.resolve(git(['rev-parse', '--show-toplevel'], dir)); } catch { return null; }
+}
+
+function configPath(repo) { return path.join(repo, CONFIG_REL); }
+
+function load(repo) {
+  const p = configPath(repo);
+  if (!fs.existsSync(p)) {
+    const e = new Error(`no ${CONFIG_REL.replace(/\\/g, '/')} in ${repo}. Run conveyor_init for this project first.`);
+    e.code = 'NO_CONFIG';
+    throw e;
+  }
+  const raw = resolveYaml(fs.readFileSync(p, 'utf8')) || {};
+  return withDefaults(raw, repo);
+}
+
+function withDefaults(c, repo) {
+  const out = JSON.parse(JSON.stringify(c || {}));
+  const project = projectSlug(repo);
+  out.version = out.version || 2;
+  out.project = { slug: project, repo: path.resolve(repo), ...(out.project || {}) };
+
+  out.tracker = { provider: 'none', ...(out.tracker || {}) };
+  out.tracker.states = { claimed: null, pr_open: null, needs_human: null, ...(out.tracker.states || {}) };
+
+  const scm = out.scm = { remote: 'origin', ...(out.scm || {}) };
+  scm.protected = Array.from(new Set([...(scm.protected || []), scm.base].filter(Boolean)));
+  scm.branch_template = scm.branch_template || 'conveyor/{task}';
+  scm.pr = { target: scm.base, reviewers: [], ...(scm.pr || {}) };
+
+  const ws = out.workspace = { provider: 'slots', ...(out.workspace || {}) };
+  if (ws.provider === 'slots') {
+    ws.slots = { count: 2, copy: [], setup: [], lockfiles: [], ...(ws.slots || {}) };
+    ws.slots.root = expand(ws.slots.root || path.join(home(), 'slots', project));
+  }
+
+  out.stages = out.stages || {};
+  out.stages.plan = { approval: 'auto', ...(out.stages.plan || {}) };
+  out.stages.implement = { skill: null, ...(out.stages.implement || {}) };
+  out.stages.review = { skill: null, max_fix_loops: 2, ...(out.stages.review || {}) };
+  out.stages.test = { infra_signatures: [], ...(out.stages.test || {}) };
+
+  out.autonomy = { push: 'auto', pr: 'auto', ...(out.autonomy || {}) };
+  out.notify = { desktop: true, tracker_comment: true, ...(out.notify || {}) };
+  out.limits = { stop_file: '.conveyor/STOP', ...(out.limits || {}) };
+  out.store = { runs: path.join(home(), 'runs', project), ...(out.store || {}) };
+  out.store.runs = expand(out.store.runs);
+  return out;
+}
+
+/* The things a run genuinely cannot proceed without. Returns a list of problems. */
+function problems(c) {
+  const p = [];
+  if (!c.scm || !c.scm.base) p.push('scm.base is not set (the branch tasks start from and PRs target)');
+  if (c.scm && !['github', 'gitlab'].includes(c.scm.provider)) p.push('scm.provider must be github or gitlab');
+  if (!c.stages.test.command) p.push('stages.test.command is not set (how to run the test suite)');
+  const ws = c.workspace;
+  if (!['slots', 'script'].includes(ws.provider)) p.push(`workspace.provider must be slots or script, not "${ws.provider}"`);
+  if (ws.provider === 'slots' && !(ws.slots.count >= 1 && ws.slots.count <= 10)) p.push('workspace.slots.count must be 1-10');
+  if (ws.provider === 'script' && !(ws.script && ws.script.claim && ws.script.release)) p.push('workspace.script needs claim and release commands');
+  if (!['none', 'jira'].includes(c.tracker.provider)) p.push('tracker.provider must be none or jira');
+  if (c.scm && c.scm.pr && c.scm.pr.target && c.scm.protected.indexOf(c.scm.pr.target) < 0) {
+    // PRs into a non-protected branch are allowed, just unusual enough to mention.
+  }
+  return p;
+}
+
+module.exports = { CONFIG_REL, repoRoot, configPath, load, withDefaults, problems };

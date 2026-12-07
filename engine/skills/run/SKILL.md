@@ -1,0 +1,270 @@
+---
+name: run
+description: Conveyor 2's background run. Takes one task (a Jira key or plain text) from the run dir, claims a slot, and works it through plan, implement, tests and the proof-checked review loop to an open pull request. Only for sessions the Conveyor MCP server launched (CONVEYOR2_RUN_DIR set); use when the prompt says "Run the Conveyor 2 task in the run dir".
+---
+
+# Conveyor 2 run
+
+You are running headless, started by the Conveyor MCP server for one task. No
+human is watching and nobody will answer a question: every decision below is
+either made by these rules or ends the run with a recorded outcome. The
+guardrail hooks are your only safety net (this session has bypassPermissions);
+never try to get around one. A deny is information: change approach or stop.
+
+Paths used throughout:
+
+- `$CONVEYOR2_RUN_DIR`: this run's folder. It holds `task.json`,
+  `resolved-config.json` and `journal.json`.
+- `$E` = `${CLAUDE_PLUGIN_ROOT}`: the engine (this plugin).
+- `$SLOT`: the slot you claim in step 4. All code work happens there and
+  nowhere else. Never edit the project checkout you were started in.
+
+Journal helper: `node "$E/skills/run/lib/journal.js" set <path> <json-or-string>`.
+
+## The one rule about endings
+
+Every run ends by recording **exactly one outcome** and then exiting:
+
+```bash
+node "$E/skills/run/lib/journal.js" set outcome '{"status":"<status>","summary":"<one line>","pr_url":"<url or null>"}'
+```
+
+| status | when |
+|---|---|
+| `pr_opened` | green: all goals proven, suite passes, PR opened ready for review |
+| `needs_help` | stuck after code exists: a **draft** PR was opened saying what's unproven |
+| `needs_detail` | the task doesn't say what done looks like (no code written) |
+| `plan_rejected` | the planner abstained or the plan reviewer found it misaligned (no code written) |
+| `env_failed` | the environment is broken before any code was written: services down, slot setup failed |
+| `waiting_plan_approval` | the project gates plans and the plan is posted for approval |
+| `blocked` | anything else that stops the run before code exists |
+
+Once code exists in the slot, the only endings are `pr_opened` and
+`needs_help` (step 10), so the work always reaches the remote.
+
+The launcher reads this after you exit: it frees the slot when the work is
+safe on the remote (or there was none), sends the desktop notification, and
+shows it in `conveyor_status`. A run that exits with no outcome is reported as
+interrupted and keeps its slot.
+
+## 0. Launch check
+
+```bash
+node "$E/skills/run/lib/session-check.js"
+```
+
+Non-zero exit: stop at once. Record nothing; you have no guardrails.
+
+Then `node "$E/skills/run/lib/journal.js" init` and read `task.json` and
+`resolved-config.json`. `task.json` is `{ "key": "KB-123" | null, "text": "..." | null,
+"branch": "conveyor/kb-123", "resume": false }`. The config has already been
+validated by the launcher; use its values, never guess project facts.
+
+## 1. Preflight
+
+```bash
+node "$E/skills/run/lib/preflight.js" --config "$CONVEYOR2_RUN_DIR/resolved-config.json" --repo "<project repo from config.project.repo>"
+```
+
+If a failing service has `needsSkill`, invoke that skill once and re-run. Still
+failing: outcome `env_failed` naming the service. Exit.
+
+Stop check before every stage from here on: if `<project repo>/<limits.stop_file>`
+exists, record outcome `blocked` ("stopped by STOP file") and exit.
+
+## 2. Get the task
+
+- **`key` with `tracker.provider: jira`**: read the ticket with the
+  `jira-adapter` skill's `tracker.get` binding (summary, description, labels,
+  links, parent, story points). If no Jira tool resolves, outcome `blocked`
+  ("no Jira connection in this session"), exit.
+- **`text`**: the text is the task. Its key is `task.json`'s `key` (the
+  launcher generates one like `TASK-3f2a1c`).
+- **`resume: true`**: this run continues a task whose plan was just approved.
+  `node "$E/skills/run/lib/journal.js" checkpoint-in <KEY>`, then skip to step 4
+  (the same slot comes back), then to step 6.
+
+## 3. Classify
+
+Render the task as plain text and invoke the `conveyor-classify` agent.
+
+- `shape: "neither"`: the task doesn't say what done looks like. For Jira, post
+  one comment naming what's missing (its `missing[]`), through redaction (§11).
+  Outcome `needs_detail`. Exit.
+- `blocked_by` names an unresolved issue: outcome `blocked` naming it. Exit.
+- Otherwise record `shape`, `confidence`, `parent_key` in the journal.
+
+## 4. Claim a slot
+
+```bash
+node "$E/lib/slots.js" claim --repo "<project repo>" --task "<KEY>" --branch "<task.json branch>" --run-dir "$CONVEYOR2_RUN_DIR"
+```
+
+It prints `{ ok, slot, path, branch, created, setup_ran }`. Then immediately:
+
+```bash
+node "$E/skills/run/lib/journal.js" set workspace '{"slot":"<slot>","path":"<path>","branch":"<branch>"}'
+node "$E/skills/run/lib/journal.js" set stage CLAIMED
+```
+
+The write and push guards use `workspace.path` and `workspace.branch`: until
+they are set you cannot write a file or push anything.
+
+- `code: "NO_FREE_SLOT"`: outcome `blocked` ("all slots busy"). Exit.
+- Any other failure (setup command failed, fetch failed): outcome `env_failed`
+  with the error's last lines. Exit.
+
+From here on, `cd "$SLOT"` (the claimed path) for all work. For Jira, transition
+to `tracker.states.claimed` if set, reading available transitions first and
+matching by name; a missing transition is noted in the report, not forced.
+
+`node "$E/skills/run/lib/journal.js" checkpoint-out <KEY>` at the end of this and
+every later stage.
+
+## 5. Plan
+
+Invoke `conveyor-planner` with the task text and the slot path. If it doesn't
+abstain, invoke `conveyor-plan-reviewer` with the task text and the plan.
+
+- Planner `abstain` set, or reviewer `aligned: false`: no code exists yet.
+  For Jira, comment the plan plus the abstain reason or the reviewer's gaps.
+  Outcome `plan_rejected`. Exit.
+- `stages.plan.approval: gated`: post the plan (Jira comment, or just the
+  journal for text tasks), `journal.js set stage PLAN_GATE`,
+  `journal.js set plan <the plan JSON>`, checkpoint-out, outcome
+  `waiting_plan_approval`. Exit. `conveyor_approve_plan` resumes it.
+- Otherwise continue. Keep the reviewer's `scope_concerns` for the PR body.
+
+## 6. Implement, then tests
+
+Invoke `conveyor-implementer` with the plan, the task, and
+`stages.implement.skill` if set. It cannot touch tests. On `needs_env` or
+`blocked`: if it changed nothing, outcome `blocked` with its reason and exit;
+if code exists, go to step 10 (needs help).
+
+Invoke `conveyor-test-author`. It can only touch tests. On `blocked` with code
+present, go to step 10.
+
+## 7. Goals for the review loop
+
+Turn the task into a goal ledger: one goal per acceptance criterion
+(`has_ac`) or one for the reproduction (`has_repro`):
+
+```json
+{ "source": "<KEY> AC + plan", "goals": [
+  { "id": "G1", "claim": "AC1 in the task's words",
+    "proof": { "type": "test", "detail": "which test must pass and what it must assert" } } ] }
+```
+
+Write it to `$CONVEYOR2_RUN_DIR/goals.json`, then:
+
+```bash
+node "$E/review/engine.js" goals --repo "$SLOT" --ticket <KEY> --file "$CONVEYOR2_RUN_DIR/goals.json"
+node "$E/skills/run/lib/journal.js" set review.start_sha "$(git -C "$SLOT" rev-parse <remote>/<scm.base>)"
+```
+
+`proof.type: "test"` for every behavioural goal; `code` only for what no test
+can observe.
+
+## 8. Review ⇄ fix (budget: `stages.review.max_fix_loops`, shared with step 9)
+
+Each round:
+
+1. Commit the round in the slot: `git add -A && git commit -m "conveyor: <KEY> round N"`.
+2. Run:
+   ```bash
+   node "$E/review/engine.js" run --repo "$SLOT" \
+     --base "$(git -C "$SLOT" merge-base HEAD <remote>/<scm.base>)" --head HEAD \
+     --key "<branch>" --ticket <KEY> --require-goals \
+     --test-cmd "<stages.test.command>" --test-cwd "<stages.test.cwd or .>" \
+     --skill "<stages.review.skill or empty>" \
+     --json "$CONVEYOR2_RUN_DIR/review-rN.json"
+   ```
+3. Exit 0 (pass): go to step 9.
+4. Exit 2 (no verdict: timeout, environment problem, engine error): code
+   already exists, so step 10 with the engine's error as the reason. The same
+   for exit 1 with non-empty `env_problems`: don't spend budget on a broken
+   environment.
+5. Exit 1 (blocked): for each item in `blockers`, hand it **with its `proof`
+   requirement and the verifier's `evidence`** to the agent that owns it:
+   - a finding on a source path, or a goal whose test ran and failed → `conveyor-implementer`
+   - a finding on a test path, or a goal whose test is missing, never ran, or
+     doesn't assert the scenario → `conveyor-test-author`
+   - "auditor rejected the proof" → `conveyor-test-author` if the gap is in the
+     test, else `conveyor-implementer`.
+   One unit of budget per round. Out of budget: step 10.
+
+Never run `engine.js waive`: waiving is a human decision.
+
+## 9. Run the suite
+
+Run `stages.test.command` from `stages.test.cwd` **directly with the Bash tool,
+unwrapped**, so the record-test hook sees it. Capture output and exit code, then:
+
+```bash
+printf '%s' "$OUTPUT" | node "$E/skills/run/lib/classify-red.js" --exit-code "$EXIT" --config "$CONVEYOR2_RUN_DIR/resolved-config.json"
+```
+
+Compare with the hook's own record (`journal.js read` → last `test_runs` entry);
+a mismatch counts as red.
+
+- `infra`: step 10 (code exists) with the matched signature as the reason.
+- `assertion`: spend one unit of the shared budget and go back to step 8; out
+  of budget, step 10.
+- `green` is necessary, not sufficient. Also required: the test author's
+  `uncovered[]` is empty (for `has_repro`, the regression test was verified to
+  fail on base), and the last review JSON has `verdict: "pass"` with every goal
+  `proven`. Any of these unmet: step 10, naming which.
+
+All met: step 10 is skipped; go to step 11 as **green**.
+
+## 10. Stuck with code: draft PR "needs help"
+
+The work must not be lost. Do step 11 with `draft = true`, title prefixed
+`[needs help]`, and a body that leads with **what is unproven or failing**: the
+last ledger table (every item, status, evidence), the failing test output
+(redacted, capped), and `least_confident`. Outcome `needs_help` with the PR URL.
+
+## 11. Ship: squash, push, open the PR
+
+1. Squash the rounds: `git reset --soft <review.start_sha>`, then one commit
+   with a real message (`<KEY>: <summary>`), using `git.identity` if set, and
+   `Co-authored-by: <git.co_author>` if set.
+2. Push **this run's branch only**: `git push -u <remote> <branch>`. If the
+   remote branch already exists from an earlier run, use
+   `--force-with-lease`. Never any other branch; the hooks deny it anyway.
+3. Open the PR into `scm.pr.target`, naming the target explicitly:
+   - GitHub: `gh pr create --base <target> --head <branch> --title "..." --body-file <file>` (+ `--draft` when stuck)
+   - GitLab: `glab mr create --target-branch <target> --source-branch <branch> --title "..." --description "..."` (+ `--draft`)
+   - or a GitHub/GitLab MCP create tool with the same target and source.
+   Add `scm.pr.reviewers` if set. Write the body to a file in the run dir first.
+4. PR body, in this order: what changed and why (from the plan); what was
+   proven and how (the ledger table); `least_confident` and the plan
+   reviewer's `scope_concerns`; how to verify by hand. No Claude or tool
+   attribution footer.
+5. Never merge, never mark a draft ready, never enable auto-merge.
+6. For Jira (`notify.tracker_comment`), comment on the ticket: PR link,
+   one-paragraph summary, and the ledger outcome; transition to
+   `tracker.states.pr_open` if set.
+7. Record the outcome (`pr_opened`, or `needs_help` from step 10) with the PR
+   URL. Exit. The launcher frees the slot and notifies.
+
+If the push or the PR creation itself fails (no `gh`/`glab` auth, network),
+record `needs_help` with the error and the branch name, and `pr_url: null`.
+Commits are local in the slot, so the launcher keeps the slot.
+
+## 12. Redaction (every tracker comment and PR body)
+
+Test output and stack traces carry passwords, tokens and connection strings.
+Never post raw output: cap each excerpt at ~40 lines and mask anything that
+looks like a credential (`KEY=value` for secret-looking keys, tokens, DSNs with
+passwords, private keys).
+
+## Never
+
+- Write outside the slot or the run dir, or in the project checkout.
+- Push anything but this run's branch, force-push without lease, delete a branch.
+- Merge, approve, mark ready, or enable auto-merge on any PR.
+- Write or commit `.env`, or invent a secret. A task that needs a new secret
+  is `plan_rejected` naming the key.
+- Ask a question. Nobody is there; record an outcome instead.
