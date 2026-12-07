@@ -162,7 +162,8 @@ manifest: all passing (`npm test`).
 Proven with the real `claude` on 2026-12-07: `setup` added the MCP to Claude
 Code and Desktop, and a real task on a throwaway GitHub repo
 (artisan-soohao/conveyor2-sandbox) went to an open, proven PR in 4 minutes with
-its slot freed.
+its slot freed. The same day a GitLab run (glab, on gitlab.com
+soohao-agmo/conveyor2-sandbox) opened a proven, non-draft MR in 3.5 minutes.
 
 Fixed after the first real runs: `conveyor_init` writes a `stages.test.probe`
 per stack and `conveyor_doctor` runs it (warns if there is none); the run skill

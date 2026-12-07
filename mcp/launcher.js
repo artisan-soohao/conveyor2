@@ -17,7 +17,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
-const { readJson, writeJson, git, IS_WIN } = require('../engine/lib/common');
+const { readJson, writeJson, git, which, IS_WIN } = require('../engine/lib/common');
 const slots = require('../engine/lib/slots');
 const notify = require('./notify');
 
@@ -45,11 +45,16 @@ let cmd = run.claude, args = claudeArgs, shell = false;
 if (/\.js$/i.test(cmd)) { args = [cmd, ...claudeArgs]; cmd = process.execPath; }
 else if (IS_WIN && /\.(cmd|bat)$/i.test(cmd)) { shell = true; cmd = `"${cmd}"`; args = claudeArgs.map(a => `"${String(a).replace(/"/g, '\\"')}"`); }
 
+// Tools installed after this process started (e.g. glab via winget) are not on
+// the inherited PATH; put the folders where they were found in front of it.
+const toolDirs = ['git', 'gh', 'glab'].map(t => which(t)).filter(Boolean).map(p => path.dirname(p));
+const runPath = Array.from(new Set([...toolDirs, ...(process.env.PATH || '').split(path.delimiter)])).filter(Boolean).join(path.delimiter);
+
 const log = fs.openSync(path.join(runDir, 'claude.log'), 'a');
 fs.writeSync(log, `[launcher] ${new Date().toISOString()} starting: ${run.claude} (cwd ${run.repo})\n`);
 const child = spawn(cmd, args, {
   cwd: run.repo, shell, windowsHide: true, stdio: ['ignore', log, log],
-  env: { ...process.env, CONVEYOR2_RUN_DIR: runDir, MSYS_NO_PATHCONV: '1' },
+  env: { ...process.env, PATH: runPath, CONVEYOR2_RUN_DIR: runDir, MSYS_NO_PATHCONV: '1' },
 });
 update({ claude_pid: child.pid });
 
