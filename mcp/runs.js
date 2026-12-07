@@ -58,7 +58,10 @@ function current(r) {
   let state = r.state;
   if ((state === 'running' || state === 'starting') && !pidAlive(r.launcher_pid)) state = r.outcome ? 'finished' : 'interrupted';
   const outcome = r.outcome || j.outcome || null;
-  return { ...r, state, stage: j.stage || null, outcome, workspace: j.workspace || null };
+  let active_at = null;
+  for (const f of ['journal.json', 'claude.log']) { try { const m = fs.statSync(path.join(r.dir, f)).mtime.toISOString(); if (!active_at || m > active_at) active_at = m; } catch { } }
+  let reviews = 0; try { reviews = fs.readdirSync(r.dir).filter(f => /^review-rd+.json$/.test(f)).length; } catch { }
+  return { ...r, state, stage: j.stage || null, outcome, workspace: j.workspace || null, active_at, reviews, test_runs: (j.test_runs || []).length };
 }
 
 function newId(key) {

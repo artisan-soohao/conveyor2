@@ -54,6 +54,8 @@ function detect(repo) {
   }
   if (!testCmd && fs.existsSync(inApp('go.mod'))) { stack = 'go'; testCmd = 'go test ./...'; setup.push(`${cd}go mod download`); lockfiles.push(path.posix.join(app, 'go.sum')); }
   if (!testCmd && (fs.existsSync(inApp('pyproject.toml')) || fs.existsSync(inApp('requirements.txt')))) { stack = 'python'; testCmd = 'pytest'; }
+  const probe = { laravel: 'php artisan test --list-tests', php: 'vendor/bin/phpunit --list-tests', go: 'go test -run ^$ ./...', python: 'pytest --collect-only -q' }[stack] || testCmd;
+  if (testCmd) guessed.push(`test probe (doctor runs it): ${probe}`);
   if (testCmd) guessed.push(`test command: ${testCmd}${app !== '.' ? ` (run from ${app}/)` : ''}`);
   else questions.push('How do you run the test suite? (set stages.test.command)');
   if (setup.length) guessed.push(`slot setup: ${setup.join('; ')}`);
@@ -75,7 +77,7 @@ function detect(repo) {
     } else if (sqliteMemory) guessed.push('tests use SQLite in memory, so slots need no database of their own');
     else if (testingEnv) guessed.push('tests use .env.testing; check it does not point at your dev database');
   }
-  return { provider, base, protected: protectedB, app, stack, testCmd, setup, lockfiles, copy, envSet, guessed, questions };
+  return { provider, base, protected: protectedB, app, stack, testCmd, probe, setup, lockfiles, copy, envSet, guessed, questions };
 }
 
 const q = v => (v === null || v === undefined ? 'null' : /^[A-Za-z0-9_./-]+$/.test(String(v)) && !/^(true|false|null|\d+)$/.test(String(v)) ? String(v) : JSON.stringify(String(v)));
@@ -109,7 +111,7 @@ function toYaml(c) {
   L.push('', 'stages:', '  plan:', `    approval: ${c.planApproval}         # auto, or gated (wait for conveyor_approve_plan)`);
   L.push('  implement:', '    skill: null             # a skill with your coding standards, if you have one');
   L.push('  review:', '    skill: null             # a skill with your review standards, if you have one', '    max_fix_loops: 2');
-  L.push('  test:', `    command: ${q(c.testCmd)}`, `    cwd: ${q(c.app)}`, '    infra_signatures: []    # regexes that mean "environment broken", not "test failed"');
+  L.push('  test:', `    command: ${q(c.testCmd)}`, `    cwd: ${q(c.app)}`, ...(c.probe ? [`    probe: ${q(c.probe)}     # conveyor_doctor runs this to prove the tests start`] : []), '    infra_signatures: []    # regexes that mean "environment broken", not "test failed"');
   L.push('', 'notify:', '  desktop: true', '  tracker_comment: true', '');
   return L.join('\n');
 }
@@ -136,6 +138,7 @@ function init({ repo, answers = {}, overwrite = false }) {
     lockfiles: d.lockfiles,
     planApproval: a.plan_approval || 'auto',
     testCmd: a.test_command || d.testCmd,
+    probe: a.test_probe || (a.test_command ? a.test_command : d.probe),
     app: a.test_cwd || d.app,
   };
   fs.mkdirSync(path.dirname(p), { recursive: true });

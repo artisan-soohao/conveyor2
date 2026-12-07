@@ -115,6 +115,16 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
   console.log('\ndoctor');
   r = await c.call('conveyor_doctor', {});
   check(/READY|NOT READY/.test(r.text) && /guardrails: conformance suite: \d+ passed/.test(r.text) && /remote: origin\/main is reachable/.test(r.text), 'doctor runs the checks and the guardrail suite', r.text);
+  check(/probe passed: npm test/.test(r.text), 'init set a test probe and doctor ran it', r.text);
+  const cfgFile = path.join(repo, '.conveyor', 'config.yml');
+  const goodCfg = fs.readFileSync(cfgFile, 'utf8');
+  fs.writeFileSync(cfgFile, goodCfg.replace(/probe: .*/, 'probe: "node -e process.exit(3)"'));
+  r = await c.call('conveyor_doctor', {});
+  check(/NOT READY/.test(r.text) && /test probe failed/.test(r.text), 'a failing test probe makes doctor NOT READY', r.text);
+  fs.writeFileSync(cfgFile, goodCfg.replace(/\n\s*probe: .*/, ''));
+  r = await c.call('conveyor_doctor', {});
+  check(/warn\s+tests: did not try npm test/.test(r.text), 'with no probe, doctor warns that it did not try the tests', r.text);
+  fs.writeFileSync(cfgFile, goodCfg);
 
   console.log('\na task all the way to a PR');
   r = await c.call('conveyor_start', { task: 'add a changelog file' });

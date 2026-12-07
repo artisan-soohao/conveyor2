@@ -62,6 +62,8 @@ validated by the launcher; use its values, never guess project facts.
 
 ## 1. Preflight
 
+First: `node "$E/skills/run/lib/journal.js" set stage PREFLIGHT` (conveyor_status shows it).
+
 ```bash
 node "$E/skills/run/lib/preflight.js" --config "$CONVEYOR2_RUN_DIR/resolved-config.json" --repo "<project repo from config.project.repo>"
 ```
@@ -74,6 +76,8 @@ exists, record outcome `blocked` ("stopped by STOP file") and exit.
 
 ## 2. Get the task
 
+First: `node "$E/skills/run/lib/journal.js" set stage TASK` (conveyor_status shows it).
+
 - **`key` with `tracker.provider: jira`**: read the ticket with the
   `jira-adapter` skill's `tracker.get` binding (summary, description, labels,
   links, parent, story points). If no Jira tool resolves, outcome `blocked`
@@ -85,6 +89,8 @@ exists, record outcome `blocked` ("stopped by STOP file") and exit.
   (the same slot comes back), then to step 6.
 
 ## 3. Classify
+
+First: `node "$E/skills/run/lib/journal.js" set stage CLASSIFY` (conveyor_status shows it).
 
 Render the task as plain text and invoke the `conveyor-classify` agent.
 
@@ -120,6 +126,8 @@ every later stage.
 
 ## 5. Plan
 
+First: `node "$E/skills/run/lib/journal.js" set stage PLAN` (conveyor_status shows it).
+
 Invoke `conveyor-planner` with the task text and the slot path. If it doesn't
 abstain, invoke `conveyor-plan-reviewer` with the task text and the plan.
 
@@ -134,6 +142,8 @@ abstain, invoke `conveyor-plan-reviewer` with the task text and the plan.
 
 ## 6. Implement, then tests
 
+First: `node "$E/skills/run/lib/journal.js" set stage IMPLEMENT` (conveyor_status shows it).
+
 Invoke `conveyor-implementer` with the plan, the task, and
 `stages.implement.skill` if set. It cannot touch tests. On `needs_env` or
 `blocked`: if it changed nothing, outcome `blocked` with its reason and exit;
@@ -143,6 +153,8 @@ Invoke `conveyor-test-author`. It can only touch tests. On `blocked` with code
 present, go to step 10.
 
 ## 7. Goals for the review loop
+
+First: `node "$E/skills/run/lib/journal.js" set stage GOALS` (conveyor_status shows it).
 
 Turn the task into a goal ledger: one goal per acceptance criterion
 (`has_ac`) or one for the reproduction (`has_repro`):
@@ -164,6 +176,8 @@ node "$E/skills/run/lib/journal.js" set review.start_sha "$(git -C "$SLOT" rev-p
 can observe.
 
 ## 8. Review ⇄ fix (budget: `stages.review.max_fix_loops`, shared with step 9)
+
+First: `node "$E/skills/run/lib/journal.js" set stage REVIEW` (conveyor_status shows it).
 
 Each round:
 
@@ -195,6 +209,8 @@ Never run `engine.js waive`: waiving is a human decision.
 
 ## 9. Run the suite
 
+First: `node "$E/skills/run/lib/journal.js" set stage SUITE` (conveyor_status shows it).
+
 Run `stages.test.command` from `stages.test.cwd` **directly with the Bash tool,
 unwrapped**, so the record-test hook sees it. Capture output and exit code, then:
 
@@ -217,12 +233,16 @@ All met: step 10 is skipped; go to step 11 as **green**.
 
 ## 10. Stuck with code: draft PR "needs help"
 
+First: `node "$E/skills/run/lib/journal.js" set stage NEEDS_HELP` (conveyor_status shows it).
+
 The work must not be lost. Do step 11 with `draft = true`, title prefixed
 `[needs help]`, and a body that leads with **what is unproven or failing**: the
 last ledger table (every item, status, evidence), the failing test output
 (redacted, capped), and `least_confident`. Outcome `needs_help` with the PR URL.
 
 ## 11. Ship: squash, push, open the PR
+
+First: `node "$E/skills/run/lib/journal.js" set stage SHIP` (conveyor_status shows it).
 
 1. Squash the rounds: `git reset --soft <review.start_sha>`, then one commit
    with a real message (`<KEY>: <summary>`), using `git.identity` if set, and

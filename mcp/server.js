@@ -109,6 +109,10 @@ function describeRun(r, detail) {
   if (o.status) lines.push(`  outcome: ${o.status}${o.summary ? ` — ${o.summary}` : ''}`);
   if (o.pr_url) lines.push(`  PR:      ${o.pr_url}`);
   if (r.slot || (r.workspace && r.workspace.slot)) lines.push(`  slot:    ${r.slot || r.workspace.slot}${r.slot_released ? ' (freed)' : r.slot_note ? ` (${r.slot_note})` : ''}`);
+  if (r.state === 'running' || r.state === 'starting') {
+    const ago = r.active_at ? Math.round((Date.now() - Date.parse(r.active_at)) / 60000) : null;
+    lines.push(`  progress: ${r.reviews ? `review round ${r.reviews}, ` : ''}${r.test_runs} test run(s)${ago !== null ? `, last activity ${ago} min ago` : ''}`);
+  }
   lines.push(`  started: ${r.started_at}${r.finished_at ? `, finished ${r.finished_at}` : ''}`);
   if (detail) {
     const rev = runs.lastReview(r.dir);

@@ -94,7 +94,7 @@ function doctor({ repo, runGuardrailSuite = true }) {
     const r = sh(t.probe, { cwd: path.join(repo, t.cwd || '.'), timeout: 180000 });
     if (r.status === 0) ok('tests', `probe passed: ${t.probe}`);
     else block('tests', `test probe failed (exit ${r.status}): ${((r.stdout || '') + (r.stderr || '')).trim().slice(-300)}`, 'fix the test setup, or stages.test.probe');
-  } else ok('tests', `${t.command} (from ${t.cwd || '.'}); add stages.test.probe to have doctor try it`);
+  } else warn('tests', `did not try ${t.command}: no stages.test.probe`, 'set stages.test.probe to a quick command that proves the tests start (it can be the test command itself)');
 
   // Guardrails: every deny must deny.
   if (runGuardrailSuite) {
