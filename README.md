@@ -12,9 +12,19 @@ Needs Node 18+, git, Git Bash on Windows, and the `claude` CLI signed in. To ope
 PRs it uses `gh` (GitHub) or `glab` (GitLab), signed in.
 
 ```bash
-git clone https://github.com/artisan-soohao/conveyor2.git ~/conveyor2 && cd ~/conveyor2
-node mcp/cli.js setup            # adds the MCP to Claude Code and Claude Desktop
+npm install -g git+https://github.com/artisan-soohao/conveyor2.git
+conveyor2-mcp setup              # adds the MCP to Claude Code and Claude Desktop
 ```
+
+You need read access to the GitHub repo. Install globally, not with `npx`:
+`setup` saves the installed path, and a global install keeps that path the same
+across updates.
+
+**Update:** run the same `npm install -g …` line again. No need to re-run
+`setup`. Runs already in progress finish on the old code.
+
+**Working on Conveyor 2 itself:** clone the repo instead and run
+`node mcp/cli.js setup` from the clone, so the MCP uses your working copy.
 
 `setup` writes full paths, so Claude Desktop finds `node` without your shell's
 PATH. Options: `--code` or `--desktop` (only one app), `--default-repo <folder>`
@@ -24,7 +34,7 @@ change nothing). Restart Claude Desktop afterwards.
 By hand instead:
 
 ```bash
-claude mcp add -s user conveyor -- node /full/path/to/conveyor2/mcp/cli.js
+claude mcp add -s user conveyor -- node /full/path/to/conveyor2-mcp/mcp/cli.js
 ```
 
 ```json

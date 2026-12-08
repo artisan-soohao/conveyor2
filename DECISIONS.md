@@ -133,8 +133,10 @@ Notes from the 2026-12-07 design chat. ✅ = decided, ❓ = still open.
 
 ## Still open
 
-- ❓ **Package name and where to publish** (company npm registry, or
-  `npx github:...` from the private repo). Placeholder: `@artisan/conveyor2-mcp`.
+- ✅ **Distribution**: no registry. Teammates run `npm install -g
+  git+https://github.com/artisan-soohao/conveyor2.git`, then `conveyor2-mcp setup`.
+  This was tested into a throwaway prefix. Package name stays `@artisan/conveyor2-mcp`
+  with `private: true`, so it can't be published by accident.
 - ❓ **Whether the Desktop Code tab reads `claude_desktop_config.json` or
   Claude Code's own MCP list.** To verify when testing.
 - ✅ **GitHub repo**: github.com/artisan-soohao/conveyor2 (private).
