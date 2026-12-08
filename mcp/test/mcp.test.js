@@ -172,6 +172,24 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
   r = await c.call('conveyor_start', { task: 'x', repo: path.join(tmp, 'nope') });
   check(r.isError && /folder not found/.test(r.text), 'an unknown repo folder is refused');
 
+  console.log('\ninit detection');
+  {
+    const { detect, init } = require('../init.js');
+    const lr = path.join(tmp, 'laravel');
+    fs.mkdirSync(path.join(lr, 'core'), { recursive: true });
+    g(['init', '-q'], lr);
+    fs.writeFileSync(path.join(lr, 'core', 'artisan'), '');
+    fs.writeFileSync(path.join(lr, 'core', 'composer.json'), '{}');
+    fs.writeFileSync(path.join(lr, 'core', '.env'), 'DB_DATABASE=app\n');
+    fs.writeFileSync(path.join(lr, 'core', 'phpunit.xml'), '<phpunit><!-- <server name="DB_CONNECTION" value="sqlite"/> <server name="DB_DATABASE" value=":memory:"/> --></phpunit>');
+    const d = detect(lr);
+    check(!d.guessed.some(x => /SQLite in memory/.test(x)), 'commented-out SQLite settings in phpunit.xml are ignored', d.guessed.join('; '));
+    const w = init({ repo: lr, answers: { test_command: d.testCmd, no_slot_database: true } });
+    const y = fs.readFileSync(w.path, 'utf8');
+    check(y.includes('probe: "php vendor/bin/phpunit --list-tests"'), 'answering the same test command keeps the list-only probe', y.match(/probe: .*/));
+    check(w.answers && w.answers.no_slot_database === true, 'init reports the answers it applied');
+  }
+
   c.close();
   try { g(['worktree', 'prune'], repo); } catch { }
   await sleep(300);

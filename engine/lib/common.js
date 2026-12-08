@@ -50,12 +50,13 @@ function bash() {
 
 /* Run a shell command (sh syntax). Never throws; returns spawnSync's result. */
 function sh(cmd, opts = {}) {
-  return spawnSync(bash(), ['-c', cmd], {
+  // -l: run project commands with the user's shell profile (e.g. Herd adds php there).
+  return spawnSync(bash(), ['-lc', cmd], {
     cwd: opts.cwd || process.cwd(),
     encoding: 'utf8',
     timeout: opts.timeout || 120000,
     maxBuffer: 64 * 1024 * 1024,
-    env: { ...process.env, MSYS_NO_PATHCONV: '1', ...(opts.env || {}) },
+    env: { ...process.env, MSYS_NO_PATHCONV: '1', CHERE_INVOKING: '1', ...(opts.env || {}) },
   });
 }
 

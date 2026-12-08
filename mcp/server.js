@@ -151,6 +151,8 @@ const handlers = {
     const res = init({ repo: root, overwrite: !!overwrite, answers: answers || {} });
     if (!res.written) return `${res.message}\n${res.problems.length ? 'Problems:\n- ' + res.problems.join('\n- ') : 'It has no problems.'}`;
     const out = [`Wrote ${res.path} (${res.stack} project).`, '', 'Worked out from the repo:', ...res.guessed.map(g => `- ${g}`)];
+    const given = Object.entries(res.answers || {});
+    if (given.length) out.push('', 'Your answers (these win over the guesses above):', ...given.map(([k, v]) => `- ${k}: ${JSON.stringify(v)}`));
     if (res.questions.length) out.push('', 'Needs an answer from you:', ...res.questions.map(x => `- ${x}`));
     if (res.problems.length) out.push('', 'Still missing (runs will refuse until fixed):', ...res.problems.map(x => `- ${x}`));
     out.push('', res.next);

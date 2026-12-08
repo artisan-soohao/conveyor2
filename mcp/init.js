@@ -54,7 +54,7 @@ function detect(repo) {
   }
   if (!testCmd && fs.existsSync(inApp('go.mod'))) { stack = 'go'; testCmd = 'go test ./...'; setup.push(`${cd}go mod download`); lockfiles.push(path.posix.join(app, 'go.sum')); }
   if (!testCmd && (fs.existsSync(inApp('pyproject.toml')) || fs.existsSync(inApp('requirements.txt')))) { stack = 'python'; testCmd = 'pytest'; }
-  const probe = { laravel: 'php artisan test --list-tests', php: 'vendor/bin/phpunit --list-tests', go: 'go test -run ^$ ./...', python: 'pytest --collect-only -q' }[stack] || testCmd;
+  const probe = { laravel: 'php vendor/bin/phpunit --list-tests', php: 'php vendor/bin/phpunit --list-tests', go: 'go test -run ^$ ./...', python: 'pytest --collect-only -q' }[stack] || testCmd;
   if (testCmd) guessed.push(`test probe (doctor runs it): ${probe}`);
   if (testCmd) guessed.push(`test command: ${testCmd}${app !== '.' ? ` (run from ${app}/)` : ''}`);
   else questions.push('How do you run the test suite? (set stages.test.command)');
@@ -67,7 +67,7 @@ function detect(repo) {
   if (envRel) {
     const envText = readText(repo, envRel);
     const db = (envText.match(/^DB_DATABASE\s*=\s*"?([^"\r\n]*)"?/m) || [])[1];
-    const phpunit = readText(repo, app, 'phpunit.xml') + readText(repo, app, 'phpunit.xml.dist');
+    const phpunit = (readText(repo, app, 'phpunit.xml') + readText(repo, app, 'phpunit.xml.dist')).replace(/<!--[\s\S]*?-->/g, '');
     const sqliteMemory = /DB_CONNECTION"\s+value="sqlite"/.test(phpunit) && /DB_DATABASE"\s+value=":memory:"/.test(phpunit);
     const testingEnv = exists(repo, app, '.env.testing');
     if (db && !sqliteMemory && !testingEnv) {
@@ -138,7 +138,7 @@ function init({ repo, answers = {}, overwrite = false }) {
     lockfiles: d.lockfiles,
     planApproval: a.plan_approval || 'auto',
     testCmd: a.test_command || d.testCmd,
-    probe: a.test_probe || (a.test_command ? a.test_command : d.probe),
+    probe: a.test_probe || (a.test_command && a.test_command !== d.testCmd ? a.test_command : d.probe),
     app: a.test_cwd || d.app,
   };
   fs.mkdirSync(path.dirname(p), { recursive: true });
@@ -149,7 +149,7 @@ function init({ repo, answers = {}, overwrite = false }) {
   const cfg = config.load(repo);
   const answered = Object.keys(a);
   return {
-    written: true, path: p, stack: d.stack, guessed: d.guessed,
+    written: true, path: p, stack: d.stack, guessed: d.guessed, answers: a,
     questions: d.questions.filter(x => !answered.some(k => x.includes(k) || x.includes(k.replace('_', '.')))),
     problems: config.problems(cfg),
     next: 'Review the file, commit .conveyor/config.yml, then run conveyor_doctor.',
