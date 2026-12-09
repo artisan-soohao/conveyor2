@@ -45,6 +45,29 @@ claude mcp add -s user conveyor -- node /full/path/to/conveyor2-mcp/mcp/cli.js
 It does not work in Claude Desktop's Cowork (an isolated VM with no access to
 your repos).
 
+## The Conveyor panel
+
+`setup` also installs `conveyor-panel`, a read-only pane beside the chat in every
+Claude Code session (terminal and desktop app). It shows each background run's
+ticket, branch, slot and age, a step strip (Task, Classify, Slot, Plan, Build,
+Review, Test, MR), its latest log lines, a plan waiting for approval, and the
+last few finished runs with their outcome and PR link. It only reads
+`~/.conveyor2/runs`: approving a plan or stopping a run stays in chat. Type
+`/conveyor` if the pane is closed. Skip it with `setup --no-panel`.
+
+To install the panel alone, at a terminal session's prompt:
+
+```
+/plugin install conveyor-panel --marketplace artisan-soohao/conveyor2
+```
+
+From a shell: `claude plugin install conveyor-panel --marketplace artisan-soohao/conveyor2`.
+In the desktop app: click + next to the prompt box, then Plugins, Add marketplace
+with `artisan-soohao/conveyor2`, then Add plugin. The repo is private, so this
+needs read access and a git credential for github.com.
+
+The panel's source is in [panel/](panel/); `claude plugin test panel` runs its tests.
+
 ## Set up a project (once per project)
 
 In the project, ask Claude to "set up Conveyor here" (`conveyor_init`). It reads

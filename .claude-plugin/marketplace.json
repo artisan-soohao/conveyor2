@@ -1,0 +1,11 @@
+{
+  "name": "conveyor2",
+  "owner": { "name": "artisan-soohao" },
+  "plugins": [
+    {
+      "name": "conveyor-panel",
+      "source": "./panel",
+      "description": "Read-only pane beside the chat showing Conveyor 2 background runs live."
+    }
+  ]
+}

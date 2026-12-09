@@ -1,0 +1,91 @@
+import { expect, test } from 'claude-code/testing'
+
+const PANE = {
+  plugin: 'conveyor-panel',
+  component: 'Pane',
+  requestId: 'conveyor-runs',
+  props: {
+    title: 'Conveyor',
+    isFocused: false,
+    bodyColumns: 60,
+    placement: 'dock',
+    scroll: { offset: 0, bodyRows: 40 },
+    view: {},
+  },
+} as const
+
+const ROOT = 'C:/Users/me/.conveyor2/runs'
+const P = `${ROOT}/shop-1`
+const LOG = '[launcher] start\n[12:05:03] session started (model m)\n[12:05:04] Skill: conveyor2:run\n[12:05:05] Bash: git status\n[12:05:09] Read: a.blade.php\n'
+
+const FILES: Record<string, string> = {
+  [`${P}/run-a/run.json`]: JSON.stringify({ id: 'run-a', key: 'KB-783', branch: 'agmo/kb-783', repo: 'C:/repo', state: 'running', started_at: '2026-12-09T04:04:56Z' }),
+  [`${P}/run-a/journal.json`]: JSON.stringify({ stage: 'IMPLEMENT', workspace: { slot: 'slot-1' } }),
+  [`${P}/run-a/claude.log`]: LOG,
+  [`${P}/run-b/run.json`]: JSON.stringify({ id: 'run-b', key: 'KB-900', branch: 'agmo/kb-900', repo: 'C:/repo', state: 'finished', started_at: '2026-12-09T03:00:00Z', outcome: { status: 'waiting_plan_approval', summary: 'plan posted' } }),
+  [`${P}/run-b/journal.json`]: JSON.stringify({ stage: 'PLAN_GATE', plan: { summary: 'Add a banner', steps: ['edit index.blade.php'] } }),
+  [`${P}/run-b/claude.log`]: '',
+  [`${P}/run-c/run.json`]: JSON.stringify({ id: 'run-c', key: 'KB-700', branch: 'agmo/kb-700', repo: 'C:/repo', state: 'finished', started_at: '2026-12-08T03:00:00Z', finished_at: '2026-12-08T04:00:00Z', outcome: { status: 'env_failed', summary: 'vendor copy timed out' } }),
+}
+const DIRS: Record<string, string[]> = { [ROOT]: ['shop-1'], [P]: ['run-a', 'run-b', 'run-c'] }
+
+const norm = (p: string) => p.replace(/\\/g, '/')
+
+function fakeDisk(on: any, approved: string[] = []) {
+  on('env.get', (_: any, e: any) => ({ value: e.name === 'USERPROFILE' ? 'C:/Users/me' : undefined }))
+  on('fs.exists', (_: any, e: any) => ({ value: norm(e.path) in DIRS || norm(e.path) in FILES }))
+  on('fs.list', (_: any, e: any) => ({
+    value: (DIRS[norm(e.path)] || []).map(name => ({ name, kind: 'dir', size: 0, mtimeMs: 0, isLink: false })),
+  }))
+  on('fs.read', (_: any, e: any) => {
+    if (!(norm(e.path) in FILES)) throw new Error('ENOENT')
+    const text = FILES[norm(e.path)] ?? ''
+    return { value: e.offset !== undefined ? text.slice(e.offset, e.offset + (e.length ?? text.length)) : text }
+  })
+  on('fs.stat', (_: any, e: any) => ({ value: { kind: 'file', size: (FILES[norm(e.path)] || '').length, mtimeMs: 0, isLink: false, version: 1 } }))
+  on('command.register', () => ({ value: { command: 'conveyor' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('clock.every', () => ({ value: undefined }))
+  on('mcp.call', (_: any, e: any) => {
+    approved.push(e.args?.run_id ?? e.tool)
+    return { value: { content: [{ type: 'text', text: 'Plan approved. KB-900 continues.' }], isError: false } }
+  })
+  on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
+}
+
+test('the pane shows a running run with its stage and latest actions', async ($, on) => {
+  fakeDisk(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'conveyor', args: '' } as any)
+
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    expect((await ui.find({ type: 'Text', text: /^KB-783/ }))?.text).toBe('KB-783')
+    expect(await ui.find({ type: 'Text', text: /slot-1/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /▸ Build/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /✓ Plan/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /Read: a\.blade\.php/ })).toBeTruthy()
+    // only the last three log lines unless expanded
+    expect(await ui.find({ type: 'Text', text: /session started/ })).toBeFalsy()
+    expect(await ui.find({ type: 'Text', text: /vendor copy timed out/ })).toBeTruthy()
+    await ui.unmount()
+  }
+})
+
+test('the pane is read-only: a waiting plan can be read, not approved, and nothing is written', async ($, on) => {
+  const writes: string[] = []
+  fakeDisk(on, writes)
+  on('fs.write', (_: any, e: any) => { writes.push(e.path); return { value: undefined } })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'conveyor', args: '' } as any)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /Plan ready/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /Approve it from a chat/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Button', text: /Approve/ } as any)).toBeFalsy()
+  expect(await ui.find({ type: 'Button', text: /^Stop$/ } as any)).toBeFalsy()
+  await ui.press({ type: 'Button', key: 'plan-run-b' } as any)
+  expect(await ui.find({ type: 'Text', text: /Add a banner/ })).toBeTruthy()
+  expect(writes).toEqual([])
+  await ui.unmount()
+})

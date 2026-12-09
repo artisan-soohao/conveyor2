@@ -1,3 +1,6 @@
 node_modules/
 *.log
 *.tgz
+
+# written by the Claude Code engine when it loads the panel
+panel/.claude-plugin/types/

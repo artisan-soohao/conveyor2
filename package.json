@@ -6,7 +6,7 @@
   "license": "UNLICENSED",
   "bin": { "conveyor2-mcp": "mcp/cli.js" },
   "main": "mcp/server.js",
-  "files": ["mcp/", "engine/", "README.md"],
+  "files": ["mcp/", "engine/", "panel/", ".claude-plugin/", "README.md"],
   "engines": { "node": ">=18" },
   "scripts": {
     "test": "node engine/tests/guardrails/run.js && node engine/tests/slots.test.js && node engine/tests/manifest.js && node mcp/test/stream-log.test.js && node mcp/test/mcp.test.js && bash engine/review/test/run.sh"

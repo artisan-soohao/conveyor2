@@ -1,0 +1,6 @@
+{
+  "name": "conveyor-panel",
+  "version": "0.1.0",
+  "description": "A pane beside the chat that shows Conveyor 2 background runs live: stage, latest actions, plan approval, stop, and recent outcomes.",
+  "types": "./types/index.d.ts"
+}
