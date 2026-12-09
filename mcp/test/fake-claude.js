@@ -16,6 +16,10 @@ const { execFileSync } = require('child_process');
 const runDir = process.env.CONVEYOR2_RUN_DIR;
 const ENGINE = process.argv[process.argv.indexOf('--plugin-dir') + 1];
 fs.writeFileSync(path.join(runDir, 'fake-argv.json'), JSON.stringify(process.argv.slice(2)));
+// Speak stream-json like the real thing, so the launcher's progress log is exercised.
+const emit = ev => process.stdout.write(JSON.stringify(ev) + String.fromCharCode(10));
+emit({ type: 'system', subtype: 'init', model: 'fake-model' });
+emit({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'git status', description: 'Check the slot' } }] } });
 const task = JSON.parse(fs.readFileSync(path.join(runDir, 'task.json'), 'utf8'));
 const cfg = JSON.parse(fs.readFileSync(path.join(runDir, 'resolved-config.json'), 'utf8'));
 const jp = path.join(runDir, 'journal.json');

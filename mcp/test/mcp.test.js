@@ -137,6 +137,11 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
   check(/conveyor\/task-/.test(branches), 'the task branch is on the remote', branches);
   const argv = JSON.parse(fs.readFileSync(path.join(HOME, 'runs', fs.readdirSync(path.join(HOME, 'runs'))[0], id1, 'fake-argv.json'), 'utf8'));
   check(argv.includes('--plugin-dir') && argv.includes('bypassPermissions') && argv.includes('-p'), 'claude is started headless with the bundled engine');
+  check(argv.includes('stream-json') && argv.includes('--verbose'), 'claude is asked for stream-json so progress can be logged');
+  const runDir1 = path.join(HOME, 'runs', fs.readdirSync(path.join(HOME, 'runs'))[0], id1);
+  const log1 = fs.readFileSync(path.join(runDir1, 'claude.log'), 'utf8');
+  check(/\] Bash: git status \(Check the slot\)/.test(log1) && /session started \(model fake-model\)/.test(log1), 'claude.log shows each action as a readable line', log1);
+  check(/"tool_use"/.test(fs.readFileSync(path.join(runDir1, 'claude.jsonl'), 'utf8')), 'the raw events are kept in claude.jsonl');
   check(g(['rev-parse', '--abbrev-ref', 'HEAD'], repo) === 'main' && !fs.existsSync(path.join(repo, 'deps.txt')), 'your own checkout is untouched');
   r = await c.call('conveyor_status', { run_id: id1 });
   check(/pr_opened/.test(r.text) && /https:\/\/example\.test\/pr\//.test(r.text) && /\(freed\)/.test(r.text), 'status shows the outcome, PR link and freed slot', r.text);

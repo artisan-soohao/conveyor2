@@ -112,6 +112,11 @@ function describeRun(r, detail) {
   if (r.state === 'running' || r.state === 'starting') {
     const ago = r.active_at ? Math.round((Date.now() - Date.parse(r.active_at)) / 60000) : null;
     lines.push(`  progress: ${r.reviews ? `review round ${r.reviews}, ` : ''}${r.test_runs} test run(s)${ago !== null ? `, last activity ${ago} min ago` : ''}`);
+    // The run list has no log section, so show what a running run did last.
+    if (!detail) {
+      const now = runs.logTail(r.dir, 3);
+      if (now) lines.push('  latest:', ...now.split('\n').map(l => `    ${l}`));
+    }
   }
   lines.push(`  started: ${r.started_at}${r.finished_at ? `, finished ${r.finished_at}` : ''}`);
   if (detail) {

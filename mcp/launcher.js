@@ -20,6 +20,7 @@ const { spawn, spawnSync } = require('child_process');
 const { readJson, writeJson, git, which, IS_WIN } = require('../engine/lib/common');
 const slots = require('../engine/lib/slots');
 const notify = require('./notify');
+const { createFormatter } = require('./stream-log');
 
 const runDir = path.resolve(process.argv[2] || '');
 const runFile = path.join(runDir, 'run.json');
@@ -38,7 +39,9 @@ for (const d of addDirs) fs.mkdirSync(d, { recursive: true });
 
 const claudeArgs = ['--plugin-dir', run.engine];
 for (const d of addDirs) claudeArgs.push('--add-dir', d);
-claudeArgs.push('--permission-mode', 'bypassPermissions', '-p', PROMPT);
+// stream-json so claude.log shows each action as it happens, not only the final
+// answer when the session ends.
+claudeArgs.push('--permission-mode', 'bypassPermissions', '--output-format', 'stream-json', '--verbose', '-p', PROMPT);
 
 // CONVEYOR2_CLAUDE may point at a .js stand-in (tests) or a .cmd shim.
 let cmd = run.claude, args = claudeArgs, shell = false;
@@ -53,10 +56,16 @@ const runPath = Array.from(new Set([...toolDirs, ...(process.env.PATH || '').spl
 const log = fs.openSync(path.join(runDir, 'claude.log'), 'a');
 fs.writeSync(log, `[launcher] ${new Date().toISOString()} starting: ${run.claude} (cwd ${run.repo})\n`);
 const child = spawn(cmd, args, {
-  cwd: run.repo, shell, windowsHide: true, stdio: ['ignore', log, log],
+  cwd: run.repo, shell, windowsHide: true, stdio: ['ignore', 'pipe', log],
   env: { ...process.env, PATH: runPath, CONVEYOR2_RUN_DIR: runDir, MSYS_NO_PATHCONV: '1' },
 });
 update({ claude_pid: child.pid });
+
+// Raw events go to claude.jsonl; one readable line per action goes to claude.log.
+const raw = fs.openSync(path.join(runDir, 'claude.jsonl'), 'a');
+const fmt = createFormatter(s => fs.writeSync(log, s), s => fs.writeSync(raw, s));
+child.stdout.setEncoding('utf8');
+child.stdout.on('data', d => fmt.feed(d));
 
 const limitMin = (cfg.runner && cfg.runner.hard_timeout_minutes) || 120;
 let timedOut = false;
@@ -68,7 +77,16 @@ const timer = setTimeout(() => {
 }, limitMin * 60000);
 
 child.on('error', e => { fs.writeSync(log, `\n[launcher] could not start claude: ${e.message}\n`); finish(null, e); });
-child.on('exit', code => finish(code, null));
+// On exit, let stdout drain so the last lines are logged, but don't wait on it
+// forever: a leftover grandchild can hold the pipe open after Claude is gone.
+let stdoutEnded = false;
+child.stdout.on('end', () => { stdoutEnded = true; });
+child.on('exit', code => {
+  const done = () => { fmt.end(); finish(code, null); };
+  if (stdoutEnded) return done();
+  const t = setTimeout(done, 5000);
+  child.stdout.once('end', () => { clearTimeout(t); done(); });
+});
 
 let finished = false;
 function finish(code, err) {
