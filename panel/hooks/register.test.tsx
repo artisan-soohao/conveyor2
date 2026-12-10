@@ -31,7 +31,7 @@ const DIRS: Record<string, string[]> = { [ROOT]: ['shop-1'], [P]: ['run-a', 'run
 
 const norm = (p: string) => p.replace(/\\/g, '/')
 
-function fakeDisk(on: any, approved: string[] = []) {
+function fakeDisk(on: any, approved: string[] = [], uiOpen: (...a: any[]) => any = () => ({ value: { isPlaced: true } })) {
   on('env.get', (_: any, e: any) => ({ value: e.name === 'USERPROFILE' ? 'C:/Users/me' : undefined }))
   on('fs.exists', (_: any, e: any) => ({ value: norm(e.path) in DIRS || norm(e.path) in FILES }))
   on('fs.list', (_: any, e: any) => ({
@@ -44,7 +44,7 @@ function fakeDisk(on: any, approved: string[] = []) {
   })
   on('fs.stat', (_: any, e: any) => ({ value: { kind: 'file', size: (FILES[norm(e.path)] || '').length, mtimeMs: 0, isLink: false, version: 1 } }))
   on('command.register', () => ({ value: { command: 'conveyor' } }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.open', uiOpen)
   on('clock.every', () => ({ value: undefined }))
   on('mcp.call', (_: any, e: any) => {
     approved.push(e.args?.run_id ?? e.tool)
@@ -88,4 +88,18 @@ test('the pane is read-only: a waiting plan can be read, not approved, and nothi
   expect(await ui.find({ type: 'Text', text: /Add a banner/ })).toBeTruthy()
   expect(writes).toEqual([])
   await ui.unmount()
+})
+
+test('the pane opens once the desktop app attaches, after a no-surface open at session start', async ($, on) => {
+  let attached = false
+  const opens: boolean[] = []
+  fakeDisk(on, [], () => {
+    opens.push(attached)
+    if (!attached) throw new Error('no-surface: no surface is attached')
+    return { value: { isPlaced: true } }
+  })
+  on('session.attach', (_: any, e: any) => { attached = true; return { clientId: e.clientId } })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.session.attach({ surface: 'desktop', clientId: 'desktop:default' } as any)
+  expect(opens).toEqual([false, true])
 })

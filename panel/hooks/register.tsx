@@ -147,20 +147,40 @@ async function scan($: any): Promise<RunView[]> {
 
 /* Only write when something changed, so the pane redraws on news alone. */
 async function refresh($: any) {
-  const next = await scan($).catch(() => null)
-  if (next) {
-    const prev = await read($, runsAtom)
-    if (JSON.stringify(prev) !== JSON.stringify(next)) await update($, runsAtom, () => next)
+  try {
+    const next = await scan($).catch(() => null)
+    if (next) {
+      const prev = await read($, runsAtom)
+      if (JSON.stringify(prev) !== JSON.stringify(next)) await update($, runsAtom, () => next)
+    }
+    await update($, checkedAtom, () => Date.now())
+  } catch {
+    // a poll that fails (e.g. while the session unloads) just waits for the next tick
   }
-  await update($, checkedAtom, () => Date.now())
 }
 
 let ticking = false
 
+/* Opens the pane; says why when it can't instead of failing silently. */
+async function openPane($: any, when: string): Promise<string | null> {
+  try {
+    const opened = await $.ui.open({ id: PANE, title: TITLE })
+    if (opened.isPlaced) return null
+    $.ui.log(`Conveyor pane not shown (${when}): ${opened.reason}`)
+    return String(opened.reason)
+  } catch (err: any) {
+    const reason = String((err && err.message) || err)
+    $.ui.log(`Conveyor pane not shown (${when}): ${reason}`)
+    return reason
+  }
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'conveyor', description: 'Show the Conveyor runs pane' })
-    void $.ui.open({ id: PANE, title: TITLE })
+    // The desktop app attaches after session.start, so this open can fail with no-surface;
+    // session.attach below opens it again once the app is there.
+    void openPane($, 'session start')
     if (!ticking) {
       ticking = true
       void refresh($)
@@ -169,10 +189,16 @@ export const register: Register = on => {
     return next(e)
   })
 
+  on('session.attach', async ($, e, next) => {
+    const attached = await next(e)
+    if (e.surface !== 'mobile') await openPane($, `${e.surface} attached`)
+    return attached
+  })
+
   on('command.run', { command: 'conveyor' }, async $ => {
     await refresh($)
-    await $.ui.open({ id: PANE, title: TITLE })
-    return { text: 'Conveyor pane opened.' }
+    const notShown = await openPane($, '/conveyor')
+    return { text: notShown ? `Conveyor pane could not be shown: ${notShown}` : 'Conveyor pane opened.' }
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
