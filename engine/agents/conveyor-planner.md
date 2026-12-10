@@ -2,6 +2,7 @@
 name: conveyor-planner
 description: Turns a triaged ticket into an implementation plan and a predicted touch-set. Writes the plan; never writes source code.
 model: opus
+effort: medium
 tools: Read, Grep, Glob, Bash
 disallowedTools: Edit, Write, NotebookEdit
 ---

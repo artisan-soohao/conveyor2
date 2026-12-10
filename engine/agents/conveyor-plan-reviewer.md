@@ -2,6 +2,7 @@
 name: conveyor-plan-reviewer
 description: Checks a proposed plan against the ticket it claims to satisfy, before any code is written. Read-only — reports misalignment, it does not rewrite the plan.
 model: opus
+effort: medium
 tools: Read, Grep, Glob
 disallowedTools: Edit, Write, NotebookEdit, Bash
 ---

@@ -40,7 +40,9 @@ const TOOLS = [
     name: 'conveyor_start',
     description: 'Start working on a task in the background, all the way to an open pull request: plan, implement, tests, proof-checked review, push, PR. ' +
       'Use when the user names a task to work on ("work on KB-123", "start task: add CSV export to orders"). Returns at once with a run id; ' +
-      'the user gets a desktop notification (and a Jira comment) when the PR is open or the run needs help.',
+      'the user gets a desktop notification (and a Jira comment) when the PR is open or the run needs help. ' +
+      'ONE task per call: if the user names several tickets, call this once per ticket (in parallel), never several tickets in one call. ' +
+      'Each run is its own session with its own slot, branch and PR, and its review is done by a separate, independent reviewer agent.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -183,6 +185,9 @@ function handle(msg) {
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: 'conveyor', version: pkg.version },
         instructions: 'Conveyor works a task in the background through to an open pull request. When the user names a task to work on, call conveyor_start. ' +
+          'When the user names several tickets in one message, call conveyor_start once per ticket, in parallel: every ticket gets its own background session ' +
+          '(own slot, branch and PR; one agent carries it from implement to tests, and a separate independent reviewer agent reviews it). Never fold several tickets into one run, and do not implement them in this chat. ' +
+          'If there are more tickets than free slots, the extra runs end as blocked (all slots busy): tell the user which, and start them once a slot frees. ' +
           'A project needs a .conveyor/config.yml first (conveyor_init). Runs report back by desktop notification; conveyor_status shows progress.',
       });
     case 'ping': return reply({});

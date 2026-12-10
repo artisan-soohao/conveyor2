@@ -1,7 +1,8 @@
 ---
 name: conveyor-test-author
 description: Writes tests for one ticket, mapped to its acceptance criteria or its reproduction. Cannot edit source files.
-model: opus
+model: sonnet
+effort: medium
 tools: Read, Grep, Glob, Edit, Write, Bash
 ---
 

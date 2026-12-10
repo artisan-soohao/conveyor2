@@ -2,6 +2,7 @@
 name: conveyor-classify
 description: Sorts one ticket by the evidence it carries — acceptance criteria, a reproduction, or neither — and reads its blockers. Ticket text only; never opens the repo.
 model: haiku
+effort: low
 tools: Read
 disallowedTools: Edit, Write, NotebookEdit, Bash
 ---

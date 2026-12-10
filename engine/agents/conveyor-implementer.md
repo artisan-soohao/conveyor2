@@ -1,7 +1,8 @@
 ---
 name: conveyor-implementer
 description: Writes the source changes for one ticket, following the project's own implementation standards. Cannot create or edit test files.
-model: opus
+model: sonnet
+effort: medium
 tools: Read, Grep, Glob, Edit, Write, Bash
 ---
 

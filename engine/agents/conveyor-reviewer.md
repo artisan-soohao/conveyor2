@@ -2,6 +2,7 @@
 name: conveyor-reviewer
 description: Adversarial review of the working-tree diff against the project's review contract. Read-only — reports, never repairs.
 model: opus
+effort: medium
 tools: Read, Grep, Glob, Bash
 disallowedTools: Edit, Write, NotebookEdit
 ---
