@@ -9,7 +9,7 @@ its own branch and opens a PR. You review and merge the PR; Conveyor never does.
 ## Install (once per person)
 
 Needs Node 18+, git, Git Bash on Windows, and the `claude` CLI signed in. To open
-PRs it uses `gh` (GitHub) or `glab` (GitLab), signed in.
+PRs it uses `gh` (GitHub, signed in) or a GitLab MCP with `create_merge_request` (GitLab; no `glab` needed).
 
 ```bash
 npm install -g git+https://github.com/artisan-soohao/conveyor2.git

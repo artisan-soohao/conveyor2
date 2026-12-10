@@ -265,8 +265,12 @@ First: `node "$E/skills/run/lib/journal.js" set stage SHIP` (conveyor_status sho
    `--force-with-lease`. Never any other branch; the hooks deny it anyway.
 3. Open the PR into `scm.pr.target`, naming the target explicitly:
    - GitHub: `gh pr create --base <target> --head <branch> --title "..." --body-file <file>` (+ `--draft` when stuck)
-   - GitLab: `glab mr create --target-branch <target> --source-branch <branch> --title "..." --description "..."` (+ `--draft`)
-   - or a GitHub/GitLab MCP create tool with the same target and source.
+   - GitLab: use the **GitLab MCP** only, never `glab`: the tool whose name ends in
+     `create_merge_request`, with `target_branch` = the target, `source_branch` = the
+     branch, the title, the description from the body file, and `draft: true` when stuck
+     (or a `Draft: ` title prefix if the tool has no draft option). Match it by name
+     suffix, as the `jira-adapter` does. If none is available in this session, record
+     `needs_help` with "no GitLab MCP in this session" and the pushed branch name.
    Add `scm.pr.reviewers` if set. Write the body to a file in the run dir first.
 4. PR body, in this order: what changed and why (from the plan); what was
    proven and how (the ledger table); `least_confident` and the plan
@@ -279,7 +283,7 @@ First: `node "$E/skills/run/lib/journal.js" set stage SHIP` (conveyor_status sho
 7. Record the outcome (`pr_opened`, or `needs_help` from step 10) with the PR
    URL. Exit. The launcher frees the slot and notifies.
 
-If the push or the PR creation itself fails (no `gh`/`glab` auth, network),
+If the push or the PR creation itself fails (no `gh` auth or GitLab MCP, network),
 record `needs_help` with the error and the branch name, and `pr_url: null`.
 Commits are local in the slot, so the launcher keeps the slot.
 

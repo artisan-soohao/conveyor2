@@ -60,17 +60,14 @@ function doctor({ repo, runGuardrailSuite = true }) {
   else block('remote', `cannot reach ${remote}/${cfg.scm.base}`, 'check the remote, your network and git credentials');
   const url = git(['remote', 'get-url', remote], repo, { allowFail: true }) || '';
   const hostOk = cfg.scm.provider === 'github' ? /github/i.test(url) : /gitlab/i.test(url);
-  if (url && !hostOk) warn('remote', `${remote} is ${url}, which does not look like ${cfg.scm.provider}`, 'PRs are opened with gh/glab against this remote; runs will end as needs_help if that fails');
+  if (url && !hostOk) warn('remote', `${remote} is ${url}, which does not look like ${cfg.scm.provider}`, 'PRs are opened with gh (GitHub) or the GitLab MCP against this remote; runs will end as needs_help if that fails');
   if (cfg.scm.provider === 'github') {
     const gh = which('gh');
     if (!gh) warn('pr', 'gh (GitHub CLI) not found', 'install gh and run gh auth login, or have a GitHub MCP connected');
     else if (spawnSync(gh, ['auth', 'status'], { encoding: 'utf8', timeout: 30000 }).status === 0) ok('pr', 'gh is signed in');
     else warn('pr', 'gh is not signed in', 'run gh auth login');
   } else if (cfg.scm.provider === 'gitlab') {
-    const glab = which('glab');
-    if (!glab) warn('pr', 'glab (GitLab CLI) not found', 'install glab and run glab auth login, or have a GitLab MCP connected');
-    else if (spawnSync(glab, ['auth', 'status'], { encoding: 'utf8', timeout: 30000 }).status === 0) ok('pr', 'glab is signed in');
-    else warn('pr', 'glab is not signed in', 'run glab auth login');
+    warn('pr', 'merge requests are opened through your GitLab MCP; this check cannot see it', 'make sure a GitLab MCP with create_merge_request works in Claude Code (no glab needed)');
   }
   if (cfg.tracker.provider === 'jira') warn('tracker', 'Jira is read through your own Jira MCP; this check cannot see it', 'make sure a Jira/Atlassian MCP works in Claude Code');
 
