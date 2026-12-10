@@ -195,6 +195,20 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     check(w.answers && w.answers.no_slot_database === true, 'init reports the answers it applied');
   }
 
+  console.log('\nthree tasks at once');
+  {
+    // Earlier sections leave slots held on purpose (an interrupted run keeps its work, a gated plan waits), so make room.
+    fs.writeFileSync(cfgFile, goodCfg.replace(/count: \d+/, 'count: 6'));
+    const starts = await Promise.all(['add alpha file', 'add beta file', 'add gamma file'].map(t => c.call('conveyor_start', { task: t })));
+    const ids = starts.map(x => runId(x.text));
+    check(ids.every(Boolean) && new Set(ids).size === 3, 'three starts give three separate runs', starts.map(x => x.text).join(' | '));
+    const dones = await Promise.all(ids.map(waitDone));
+    check(dones.every(d => d && d.state === 'finished' && d.outcome.status === 'pr_opened'), 'all three finish with pr_opened', JSON.stringify(dones.map(d => d && d.outcome)));
+    check(new Set(dones.map(d => d.branch)).size === 3, 'each run has its own branch');
+    check(new Set(dones.map(d => d.pid || d.launcher_pid)).size === 3, 'each run is its own background process');
+    fs.writeFileSync(cfgFile, goodCfg);
+  }
+
   console.log('\nscheduler');
   {
     const sch = require('../scheduler');
@@ -218,7 +232,7 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
   c.close();
   try { g(['worktree', 'prune'], repo); } catch { }
   await sleep(300);
-  try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { }
+  if (!process.env.KEEP_TMP) try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { }
   console.log(`\n  ${pass} passed, ${fail} failed\n`);
   process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });
