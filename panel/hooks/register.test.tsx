@@ -90,7 +90,7 @@ test('the pane shows every slot of the project with its live state', async ($, o
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /^repo$/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /1 of 4 free/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: /slot-1 · KB-783 · IMPLEMENT/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /slot-1 Â· KB-783 Â· IMPLEMENT/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /^Busy$/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /^Held$/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /^Stuck$/ })).toBeTruthy()
@@ -137,4 +137,19 @@ test('the pane opens once the desktop app attaches, after a no-surface open at s
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.session.attach({ surface: 'desktop', clientId: 'desktop:default' } as any)
   expect(opens).toEqual([false, true])
+})
+
+test('a Refresh button re-reads runs and slots on demand and writes nothing', async ($, on) => {
+  const writes: string[] = []
+  fakeDisk(on, writes)
+  on('fs.write', (_: any, e: any) => { writes.push(e.path); return { value: undefined } })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'conveyor', args: '' } as any)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Button', text: /^Refresh$/ } as any)).toBeTruthy()
+  await ui.press({ type: 'Button', key: 'refresh' } as any)
+  expect(await ui.find({ type: 'Text', text: /checked \d\d:\d\d:\d\d/ })).toBeTruthy()
+  expect(writes).toEqual([])
+  await ui.unmount()
 })

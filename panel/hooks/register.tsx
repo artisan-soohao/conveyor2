@@ -389,12 +389,12 @@ export const register: Register = on => {
               {mine.map(s => (
                 <Box key={`slot-${p}-${s.slot}`} flexDirection="column">
                   <Box flexDirection="row" justifyContent="space-between">
-                    <Text size="caption">{s.slot}{s.task ? ` · ${s.task}` : ''}{s.stage ? ` · ${s.stage}` : ''}</Text>
+                    <Text size="caption">{s.slot}{s.task ? ` Â· ${s.task}` : ''}{s.stage ? ` Â· ${s.stage}` : ''}</Text>
                     <Text size="caption" color={SLOT_COLOR[s.status]} dimColor={s.status === 'unused'}>{SLOT_LABEL[s.status]}</Text>
                   </Box>
                   {(s.branch || s.claimedAt) && (
                     <Text dimColor size="caption" wrap="truncate-end">
-                      {[s.branch, s.claimedAt ? ageText(s.claimedAt, now) : ''].filter(Boolean).join(' · ')}
+                      {[s.branch, s.claimedAt ? ageText(s.claimedAt, now) : ''].filter(Boolean).join(' Â· ')}
                     </Text>
                   )}
                   {s.note && <Text dimColor={s.status !== 'stale'} color={s.status === 'stale' ? 'error' : undefined} size="caption" wrap="wrap">{s.note}</Text>}
@@ -409,10 +409,13 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column" gap={1}>
-        <Text dimColor size="caption">
+        <Box flexDirection="row" justifyContent="space-between">
+          <Text dimColor size="caption">
           {active.length} running Â· {waiting.length} waiting
           {checkedAt ? ` Â· checked ${new Date(checkedAt).toTimeString().slice(0, 8)}` : ''}
-        </Text>
+          </Text>
+          <Button key="refresh" label="Refresh" onPress={() => refresh($)} />
+        </Box>
         {runs.length === 0 && <Text dimColor>No Conveyor runs yet. Start one with conveyor_start.</Text>}
         {slotsBlock}
         {[...waiting, ...active].map(card)}
