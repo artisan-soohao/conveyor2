@@ -180,13 +180,16 @@ async function scanSlots($: any): Promise<SlotView[]> {
     let count = Object.keys(slots).length
     const runDirs = (await $.fs.list(`${runsRoot}/${proj.name}`).catch(() => []))
       .filter((d: any) => d.kind === 'dir').map((d: any) => d.name).sort().reverse()
-    if (runDirs.length) {
-      const dir = `${runsRoot}/${proj.name}/${runDirs[0]}`
+    // Newest run folder that has a config (runs/ also holds non-run folders such as tickets/).
+    for (const d of runDirs) {
+      const dir = `${runsRoot}/${proj.name}/${d}`
       const cfg = await readJson($, `${dir}/resolved-config.json`)
-      const c = cfg && cfg.workspace && cfg.workspace.slots && cfg.workspace.slots.count
+      if (!cfg) continue
+      const c = cfg.workspace && cfg.workspace.slots && cfg.workspace.slots.count
       if (Number.isFinite(c)) count = Math.max(count, c)
       const run = await readJson($, `${dir}/run.json`)
       if (run && run.repo) name = fwd(run.repo).replace(/\/+$/, '').split('/').pop() || name
+      break
     }
 
     const names = Object.keys(slots).sort()

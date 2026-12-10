@@ -37,7 +37,7 @@ FILES[`${SL}/state.json`] = JSON.stringify({ slots: {
   'slot-3': { status: 'claimed', task: 'KB-700', branch: 'agmo/kb-700', run_dir: `${P}/run-c`, claimed_at: '2026-12-08T03:01:00Z' },
   'slot-4': { status: 'free', last_task: 'KB-1' },
 } })
-const DIRS: Record<string, string[]> = { [ROOT]: ['shop-1'], [P]: ['run-a', 'run-b', 'run-c'], 'C:/Users/me/.conveyor2/slots': ['shop-1'] }
+const DIRS: Record<string, string[]> = { [ROOT]: ['shop-1'], [P]: ['run-a', 'run-b', 'run-c', 'tickets'], 'C:/Users/me/.conveyor2/slots': ['shop-1'] }
 
 const norm = (p: string) => p.replace(/\\/g, '/')
 
