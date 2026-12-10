@@ -1,5 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
+import { slotStatus } from './register'
+
 const PANE = {
   plugin: 'conveyor-panel',
   component: 'Pane',
@@ -27,7 +29,15 @@ const FILES: Record<string, string> = {
   [`${P}/run-b/claude.log`]: '',
   [`${P}/run-c/run.json`]: JSON.stringify({ id: 'run-c', key: 'KB-700', branch: 'agmo/kb-700', repo: 'C:/repo', state: 'finished', started_at: '2026-12-08T03:00:00Z', finished_at: '2026-12-08T04:00:00Z', outcome: { status: 'env_failed', summary: 'vendor copy timed out' } }),
 }
-const DIRS: Record<string, string[]> = { [ROOT]: ['shop-1'], [P]: ['run-a', 'run-b', 'run-c'] }
+const SL = 'C:/Users/me/.conveyor2/slots/shop-1'
+FILES[`${P}/run-c/resolved-config.json`] = JSON.stringify({ workspace: { slots: { count: 4 } } })
+FILES[`${SL}/state.json`] = JSON.stringify({ slots: {
+  'slot-1': { status: 'claimed', task: 'KB-783', branch: 'agmo/kb-783', run_dir: `${P}/run-a`, claimed_at: '2026-12-09T04:05:00Z' },
+  'slot-2': { status: 'claimed', task: 'KB-900', branch: 'agmo/kb-900', run_dir: `${P}/run-b`, claimed_at: '2026-12-09T03:01:00Z' },
+  'slot-3': { status: 'claimed', task: 'KB-700', branch: 'agmo/kb-700', run_dir: `${P}/run-c`, claimed_at: '2026-12-08T03:01:00Z' },
+  'slot-4': { status: 'free', last_task: 'KB-1' },
+} })
+const DIRS: Record<string, string[]> = { [ROOT]: ['shop-1'], [P]: ['run-a', 'run-b', 'run-c'], 'C:/Users/me/.conveyor2/slots': ['shop-1'] }
 
 const norm = (p: string) => p.replace(/\\/g, '/')
 
@@ -70,6 +80,31 @@ test('the pane shows a running run with its stage and latest actions', async ($,
     expect(await ui.find({ type: 'Text', text: /vendor copy timed out/ })).toBeTruthy()
     await ui.unmount()
   }
+})
+
+test('the pane shows every slot of the project with its live state', async ($, on) => {
+  fakeDisk(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'conveyor', args: '' } as any)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /^repo$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /1 of 4 free/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /slot-1 · KB-783 · IMPLEMENT/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^Busy$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^Held$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^Stuck$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^Free$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /was not released/ })).toBeTruthy()
+  await ui.unmount()
+})
+
+test('slotStatus tells busy, held and stuck slots apart', async () => {
+  expect(slotStatus({ status: 'free' }, null).status).toBe('free')
+  expect(slotStatus({ status: 'claimed' }, { state: 'running' }).status).toBe('busy')
+  expect(slotStatus({ status: 'claimed' }, { state: 'finished', outcome: { status: 'waiting_plan_approval' } }).status).toBe('held')
+  expect(slotStatus({ status: 'claimed' }, { state: 'interrupted' }).status).toBe('stale')
+  expect(slotStatus({ status: 'claimed' }, null).status).toBe('stale')
 })
 
 test('the pane is read-only: a waiting plan can be read, not approved, and nothing is written', async ($, on) => {

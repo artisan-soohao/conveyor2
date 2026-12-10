@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 /* Read-only: this pane displays Conveyor runs. It never approves, stops or changes anything. */
 import type { Register } from 'claude-code'
 
-import type { Expanded, RunView } from '../types'
+import type { Expanded, RunView, SlotView } from '../types'
 
 const PANE = 'conveyor-runs'
 const TITLE = 'Conveyor'
@@ -12,6 +12,7 @@ const LOG_KEEP = 20
 const TAIL_BYTES = 24 * 1024
 
 const runsAtom = atom({ plugin: 'conveyor-panel', key: 'runs' } as const, [] as RunView[], { shape: 'runs-1' })
+const slotsAtom = atom({ plugin: 'conveyor-panel', key: 'slots' } as const, [] as SlotView[], { shape: 'slots-1' })
 const expandedAtom = atom({ plugin: 'conveyor-panel', key: 'expanded' } as const, {} as Expanded, { shape: 'expanded-1' })
 const checkedAtom = atom({ plugin: 'conveyor-panel', key: 'checkedAt' } as const, 0, { shape: 'checked-1' })
 
@@ -145,6 +146,73 @@ async function scan($: any): Promise<RunView[]> {
   return out
 }
 
+
+const fwd = (p: string) => String(p || '').replace(/\\/g, '/')
+
+/* A slot's state from its holding run: working, waiting for plan approval, or over (never released). */
+export const slotStatus = (
+  entry: { status?: string } | undefined,
+  run: { state?: string; outcome?: { status?: string } | null } | null,
+): { status: SlotView['status']; note: string | null } => {
+  if (!entry || entry.status !== 'claimed') return { status: 'free', note: null }
+  if (!run) return { status: 'stale', note: 'Claimed, but its run record is missing. Release it to reuse the slot.' }
+  if (run.state === 'running' || run.state === 'starting') return { status: 'busy', note: null }
+  const outcome = run.outcome && run.outcome.status
+  if (outcome === 'waiting_plan_approval') return { status: 'held', note: 'Waiting for plan approval; the slot stays held.' }
+  return { status: 'stale', note: `Its run ${run.state === 'interrupted' ? 'was interrupted' : 'ended'}${outcome ? ` (${outcome})` : ''} but the slot was not released.` }
+}
+
+/* Every project's slot pool, live from disk: claimed slots joined to their run, plus capacity not created yet. */
+async function scanSlots($: any): Promise<SlotView[]> {
+  const home = (await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))
+  if (!home) return []
+  const slotsRoot = `${sep(fwd(home))}/.conveyor2/slots`
+  const runsRoot = `${sep(fwd(home))}/.conveyor2/runs`
+  if (!(await $.fs.exists(slotsRoot).catch(() => false))) return []
+  const out: SlotView[] = []
+  for (const proj of await $.fs.list(slotsRoot).catch(() => [])) {
+    if (proj.kind !== 'dir') continue
+    const state = await readJson($, `${slotsRoot}/${proj.name}/state.json`)
+    const slots: Record<string, any> = (state && state.slots) || {}
+
+    // Project name and pool size come from the project's latest run; with no run yet, fall back to the folder.
+    let name = String(proj.name).replace(/-[0-9a-f]{6}$/, '')
+    let count = Object.keys(slots).length
+    const runDirs = (await $.fs.list(`${runsRoot}/${proj.name}`).catch(() => []))
+      .filter((d: any) => d.kind === 'dir').map((d: any) => d.name).sort().reverse()
+    if (runDirs.length) {
+      const dir = `${runsRoot}/${proj.name}/${runDirs[0]}`
+      const cfg = await readJson($, `${dir}/resolved-config.json`)
+      const c = cfg && cfg.workspace && cfg.workspace.slots && cfg.workspace.slots.count
+      if (Number.isFinite(c)) count = Math.max(count, c)
+      const run = await readJson($, `${dir}/run.json`)
+      if (run && run.repo) name = fwd(run.repo).replace(/\/+$/, '').split('/').pop() || name
+    }
+
+    const names = Object.keys(slots).sort()
+    for (const slot of names) {
+      const e = slots[slot] || {}
+      const runDir = e.run_dir ? fwd(e.run_dir) : null
+      const run = runDir ? await readJson($, `${runDir}/run.json`) : null
+      const journal = runDir ? await readJson($, `${runDir}/journal.json`) : null
+      const { status, note } = slotStatus(e, run)
+      out.push({
+        project: name, slot, status,
+        task: status === 'free' ? null : e.task || null,
+        branch: status === 'free' ? null : e.branch || null,
+        claimedAt: status === 'free' ? null : e.claimed_at || null,
+        stage: status === 'busy' && journal ? journal.stage || null : null,
+        note: note || (status === 'free' && e.last_error ? 'Last claim failed; setup will run again.' : null),
+        lastError: status === 'free' ? e.last_error || null : null,
+      })
+    }
+    for (let i = names.length; i < count; i++) {
+      out.push({ project: name, slot: `slot ${i + 1}`, status: 'unused', task: null, branch: null, claimedAt: null, stage: null, note: 'Not created yet; made on first claim.', lastError: null })
+    }
+  }
+  return out
+}
+
 /* Only write when something changed, so the pane redraws on news alone. */
 async function refresh($: any) {
   try {
@@ -152,6 +220,11 @@ async function refresh($: any) {
     if (next) {
       const prev = await read($, runsAtom)
       if (JSON.stringify(prev) !== JSON.stringify(next)) await update($, runsAtom, () => next)
+    }
+    const slots = await scanSlots($).catch(() => null)
+    if (slots) {
+      const prev = await read($, slotsAtom)
+      if (JSON.stringify(prev) !== JSON.stringify(slots)) await update($, slotsAtom, () => slots)
     }
     await update($, checkedAtom, () => Date.now())
   } catch {
@@ -204,6 +277,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button } = $.ui.resolve(e)
     const runs = await read($, runsAtom)
+    const slots = await read($, slotsAtom)
     const expanded = await read($, expandedAtom)
     const checkedAt = await read($, checkedAtom)
     const now = checkedAt || Date.now()
@@ -292,6 +366,44 @@ export const register: Register = on => {
       )
     }
 
+
+    const SLOT_LABEL = { free: 'Free', busy: 'Busy', held: 'Held', stale: 'Stuck', unused: 'Not created' } as const
+    const SLOT_COLOR = { free: 'success', busy: 'suggestion', held: 'warning', stale: 'error', unused: undefined } as const
+    const projects = [...new Set(slots.map(s => s.project))]
+    const slotsBlock = projects.length > 0 && (
+      <Box flexDirection="column" gap={1}>
+        <Text dimColor size="caption">Slots</Text>
+        {projects.map(p => {
+          const mine = slots.filter(s => s.project === p)
+          const usable = mine.filter(s => s.status !== 'unused')
+          const free = mine.filter(s => s.status === 'free' || s.status === 'unused').length
+          return (
+            <Box key={`slots-${p}`} flexDirection="column">
+              <Box flexDirection="row" justifyContent="space-between">
+                <Text bold>{p}</Text>
+                <Text dimColor size="caption">{free} of {mine.length} free</Text>
+              </Box>
+              {mine.map(s => (
+                <Box key={`slot-${p}-${s.slot}`} flexDirection="column">
+                  <Box flexDirection="row" justifyContent="space-between">
+                    <Text size="caption">{s.slot}{s.task ? ` · ${s.task}` : ''}{s.stage ? ` · ${s.stage}` : ''}</Text>
+                    <Text size="caption" color={SLOT_COLOR[s.status]} dimColor={s.status === 'unused'}>{SLOT_LABEL[s.status]}</Text>
+                  </Box>
+                  {(s.branch || s.claimedAt) && (
+                    <Text dimColor size="caption" wrap="truncate-end">
+                      {[s.branch, s.claimedAt ? ageText(s.claimedAt, now) : ''].filter(Boolean).join(' · ')}
+                    </Text>
+                  )}
+                  {s.note && <Text dimColor={s.status !== 'stale'} color={s.status === 'stale' ? 'error' : undefined} size="caption" wrap="wrap">{s.note}</Text>}
+                </Box>
+              ))}
+              {usable.length === 0 && <Text dimColor size="caption">No slots created yet.</Text>}
+            </Box>
+          )
+        })}
+      </Box>
+    )
+
     return (
       <Box flexDirection="column" gap={1}>
         <Text dimColor size="caption">
@@ -299,6 +411,7 @@ export const register: Register = on => {
           {checkedAt ? ` Â· checked ${new Date(checkedAt).toTimeString().slice(0, 8)}` : ''}
         </Text>
         {runs.length === 0 && <Text dimColor>No Conveyor runs yet. Start one with conveyor_start.</Text>}
+        {slotsBlock}
         {[...waiting, ...active].map(card)}
         {recent.length > 0 && (
           <Box flexDirection="column" gap={0}>

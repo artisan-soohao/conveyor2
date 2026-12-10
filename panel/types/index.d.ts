@@ -22,6 +22,23 @@ export type RunView = {
   isStopped: boolean
 }
 
+/** One slot of one project's pool, read from ~/.conveyor2/slots/<project>/state.json. */
+export type SlotView = {
+  project: string
+  /** slot-N, or "slot-N" placeholders for capacity that has not been created yet */
+  slot: string
+  /** free | busy (its run is working) | held (its run is waiting for plan approval) | stale (claimed, but its run is over) | unused (not created yet) */
+  status: 'free' | 'busy' | 'held' | 'stale' | 'unused'
+  task: string | null
+  branch: string | null
+  claimedAt: string | null
+  /** stage of the holding run, e.g. IMPLEMENT */
+  stage: string | null
+  /** why the slot is in this state, one line */
+  note: string | null
+  lastError: string | null
+}
+
 /** What a run's card has expanded: its log or its plan. */
 export type Expanded = Record<string, 'log' | 'plan'>
 
@@ -29,6 +46,7 @@ declare module 'claude-code' {
   interface PluginState {
     'conveyor-panel': {
       runs: Shaped<RunView[]>
+      slots: Shaped<SlotView[]>
       expanded: Shaped<Expanded>
       checkedAt: Shaped<number>
     }
