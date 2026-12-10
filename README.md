@@ -101,7 +101,7 @@ To stop runs in a project, create `.conveyor/STOP` in it.
 ## Slots
 
 Each project gets its own worktrees under `~/.conveyor2/slots/<project>`
-(`workspace.slots.count`, default 2), so a run never touches your checkout. A
+(`workspace.slots.count`, default 3), so a run never touches your checkout. A
 slot is set up once and reused; setup runs again only when a lockfile changes.
 A slot is freed when its PR is open (the branch is safe on the remote) or when a
 run stops before writing code. A run that crashes keeps its slot, and the next

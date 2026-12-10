@@ -131,7 +131,7 @@ function init({ repo, answers = {}, overwrite = false }) {
     base: a.base || d.base,
     protected: Array.from(new Set([...(d.protected || []), ...(a.protected || []), a.base].filter(Boolean))),
     branchTemplate: a.branch_template || 'conveyor/{task}',
-    slots: a.slots || 2,
+    slots: a.slots || 3,
     copy: a.copy || d.copy,
     envSet: a.no_slot_database ? null : d.envSet,
     setup: a.setup || d.setup,

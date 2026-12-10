@@ -211,6 +211,7 @@ function handle(msg) {
 }
 
 function serve() {
+  try { require('./autoupdate').check({ runActive: () => runs.allRuns().map(runs.current).some(r => r.state === 'running' || r.state === 'starting') }); } catch { }
   const rl = readline.createInterface({ input: process.stdin });
   rl.on('line', line => {
     if (!line.trim()) return;

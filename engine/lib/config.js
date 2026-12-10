@@ -44,7 +44,7 @@ function withDefaults(c, repo) {
 
   const ws = out.workspace = { provider: 'slots', ...(out.workspace || {}) };
   if (ws.provider === 'slots') {
-    ws.slots = { count: 2, copy: [], setup: [], lockfiles: [], ...(ws.slots || {}) };
+    ws.slots = { count: 3, copy: [], setup: [], lockfiles: [], ...(ws.slots || {}) };
     ws.slots.root = expand(ws.slots.root || path.join(home(), 'slots', project));
   }
 
