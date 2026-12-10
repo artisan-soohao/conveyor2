@@ -16,6 +16,7 @@ const { init } = require('./init');
 const { doctor, format } = require('./doctor');
 const slots = require('../engine/lib/slots');
 const { readJson } = require('../engine/lib/common');
+const scheduler = require('./scheduler');
 const pkg = require('../package.json');
 
 const PROTOCOL = '2025-06-18';
@@ -56,6 +57,12 @@ const TOOLS = [
     name: 'conveyor_status',
     description: 'Show a Conveyor run: its stage, outcome, PR link, slot and recent log. With no run_id, list recent runs on this machine.',
     inputSchema: { type: 'object', properties: { run_id: { type: 'string' } } },
+  },
+  {
+    name: 'conveyor_poll',
+    description: 'Run the scheduler once now: pick up Jira tickets with the scheduler label in the configured status (default To Do) and start a run for each, up to scheduler.max_parallel. ' +
+      'The scheduler also does this by itself every scheduler.interval_min while Claude is open, when scheduler.enabled is true in .conveyor/config.yml.',
+    inputSchema: { type: 'object', properties: { repo: { type: 'string' } } },
   },
   {
     name: 'conveyor_approve_plan',
@@ -153,6 +160,11 @@ const handlers = {
     const r = runs.approvePlan(run_id);
     return `Plan approved. ${r.key} continues in the background as run ${r.id}.`;
   },
+  conveyor_poll({ repo }) {
+    const root = resolveRepo(repo);
+    scheduler.tick(root, { force: true }).catch(() => { });
+    return 'Polling Jira for scheduled tickets in the background (about a minute). New runs show up in conveyor_status and a desktop notification.';
+  },
   conveyor_init({ repo, overwrite, answers }) {
     const root = resolveRepo(repo);
     const res = init({ repo: root, overwrite: !!overwrite, answers: answers || {} });
@@ -188,6 +200,7 @@ function handle(msg) {
           'When the user names several tickets in one message, call conveyor_start once per ticket, in parallel: every ticket gets its own background session ' +
           '(own slot, branch and PR; one agent carries it from implement to tests, and a separate independent reviewer agent reviews it). Never fold several tickets into one run, and do not implement them in this chat. ' +
           'If there are more tickets than free slots, the extra runs end as blocked (all slots busy): tell the user which, and start them once a slot frees. ' +
+          'If scheduler.enabled is set in the project config, Conveyor also picks up labelled To Do Jira tickets by itself (conveyor_poll runs that once now). ' +
           'A project needs a .conveyor/config.yml first (conveyor_init). Runs report back by desktop notification; conveyor_status shows progress.',
       });
     case 'ping': return reply({});
@@ -211,6 +224,7 @@ function handle(msg) {
 }
 
 function serve() {
+  scheduler.startLoop(() => resolveRepo());
   try { require('./autoupdate').check({ runActive: () => runs.allRuns().map(runs.current).some(r => r.state === 'running' || r.state === 'starting') }); } catch { }
   const rl = readline.createInterface({ input: process.stdin });
   rl.on('line', line => {

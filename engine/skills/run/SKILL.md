@@ -21,6 +21,19 @@ Paths used throughout:
 
 Journal helper: `node "$E/skills/run/lib/journal.js" set <path> <json-or-string>`.
 
+## Scheduled tasks (`task.json` has `scheduled: true`)
+
+The scheduler started this run from a Jira ticket carrying the scheduler label
+(`scheduler.label`, default `scheduled`), with no plan gate. Keep the labels
+honest, through the `jira-adapter` `tracker.label` binding, reading the ticket's
+current labels first and changing only these (never drop other labels):
+
+- Right after the ticket is read (step 2): remove the scheduler label, add `conveyor-running`.
+  If that edit fails, outcome `blocked` ("could not mark the ticket as picked up"): without it the ticket is picked again.
+- At the end: remove `conveyor-running`, add `conveyor-pr-open` for `pr_opened`,
+  otherwise `conveyor-needs-help` (including `needs_detail`, `plan_rejected`, `blocked`, `env_failed`).
+  A human re-queues a ticket by putting the scheduler label back and removing these.
+
 ## The one rule about endings
 
 Every run ends by recording **exactly one outcome** and then exiting:

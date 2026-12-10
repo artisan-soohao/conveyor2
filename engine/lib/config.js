@@ -54,6 +54,7 @@ function withDefaults(c, repo) {
   out.stages.review = { skill: null, max_fix_loops: 2, ...(out.stages.review || {}) };
   out.stages.test = { infra_signatures: [], ...(out.stages.test || {}) };
 
+  out.scheduler = { enabled: false, label: 'scheduled', status: 'To Do', interval_min: 15, max_parallel: 3, ...(out.scheduler || {}) };
   out.autonomy = { push: 'auto', pr: 'auto', ...(out.autonomy || {}) };
   out.notify = { desktop: true, tracker_comment: true, ...(out.notify || {}) };
   out.limits = { stop_file: '.conveyor/STOP', ...(out.limits || {}) };
@@ -75,6 +76,14 @@ function problems(c) {
   if (!['none', 'jira'].includes(c.tracker.provider)) p.push('tracker.provider must be none or jira');
   if (c.scm && c.scm.pr && c.scm.pr.target && c.scm.protected.indexOf(c.scm.pr.target) < 0) {
     // PRs into a non-protected branch are allowed, just unusual enough to mention.
+  }
+  const sc = c.scheduler;
+  if (sc && sc.enabled) {
+    if (c.tracker.provider !== 'jira') p.push('scheduler.enabled needs tracker.provider: jira');
+    if (!sc.label || /\s/.test(sc.label)) p.push('scheduler.label must be a single Jira label with no spaces');
+    if (!(sc.interval_min >= 5 && sc.interval_min <= 1440)) p.push('scheduler.interval_min must be 5-1440');
+    if (!(sc.max_parallel >= 1 && sc.max_parallel <= 10)) p.push('scheduler.max_parallel must be 1-10');
+    if (c.workspace.provider === 'slots' && sc.max_parallel > c.workspace.slots.count) p.push('scheduler.max_parallel is more than workspace.slots.count');
   }
   return p;
 }

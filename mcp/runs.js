@@ -69,8 +69,10 @@ function newId(key) {
   return `${slug(key, 24)}-${stamp}-${crypto.randomBytes(2).toString('hex')}`;
 }
 
-function start({ repo, task, resumeOf }) {
+function start({ repo, task, resumeOf, scheduled }) {
   const cfg = config.load(repo);
+  // Scheduled runs are unattended: the PR is the review point, so no plan gate.
+  if (scheduled) cfg.stages.plan.approval = 'auto';
   const problems = config.problems(cfg);
   if (problems.length) throw new Error(`the project's .conveyor/config.yml has problems:\n- ${problems.join('\n- ')}`);
   const claude = claudeBin();
@@ -100,7 +102,7 @@ function start({ repo, task, resumeOf }) {
   const dir = path.join(cfg.store.runs, id);
   fs.mkdirSync(dir, { recursive: true });
   writeJson(path.join(dir, 'resolved-config.json'), cfg);
-  writeJson(path.join(dir, 'task.json'), { key, text, branch, resume, resume_of: resumeOf ? resumeOf.id : null });
+  writeJson(path.join(dir, 'task.json'), { key, text, branch, resume, resume_of: resumeOf ? resumeOf.id : null, scheduled: !!scheduled });
   writeJson(path.join(dir, 'journal.json'), {});
   const run = {
     id, key, text, branch, repo: cfg.project.repo, project: cfg.project.slug,

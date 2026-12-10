@@ -161,6 +161,20 @@
       }
     },
 
+    "scheduler": {
+      "type": "object",
+      "description": "Picks up Jira tickets carrying a label and runs them to a PR, with no plan gate. Runs while the Conveyor MCP server is up (Claude app open).",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "label": { "type": "string", "default": "scheduled", "description": "Tickets with this label are picked up. On pickup it becomes conveyor-running, then conveyor-pr-open or conveyor-needs-help." },
+        "status": { "type": "string", "default": "To Do", "description": "Only tickets in this Jira status are picked up." },
+        "interval_min": { "type": "integer", "minimum": 5, "maximum": 1440, "default": 15 },
+        "max_parallel": { "type": "integer", "minimum": 1, "maximum": 10, "default": 3, "description": "Most scheduled runs at once (never more than workspace.slots.count)." },
+        "jql": { "type": "string", "description": "Optional extra JQL ANDed to the search, e.g. project = KB." }
+      }
+    },
+
     "notify": {
       "type": "object",
       "additionalProperties": false,

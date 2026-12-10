@@ -135,3 +135,19 @@ Guardrails, slots, plugin manifest, the MCP end to end (with a fake `claude`),
 and the review engine.
 
 Design decisions and open questions: [DECISIONS.md](DECISIONS.md).
+
+## Scheduler (optional)
+
+Label a Jira ticket `scheduled` and, while the Conveyor MCP server is up (Claude app open), it is picked up when its status is To Do and run to an open PR, with no plan gate. Turn it on in `.conveyor/config.yml`:
+
+```yaml
+scheduler:
+  enabled: true
+  label: scheduled      # tickets with this label
+  status: "To Do"       # ...in this status
+  interval_min: 15
+  max_parallel: 3       # never more than workspace.slots.count
+  # jql: project = KB   # optional extra filter
+```
+
+The run swaps the label `scheduled` to `conveyor-running`, then `conveyor-pr-open` or `conveyor-needs-help`. To re-queue a ticket, put `scheduled` back. `conveyor_poll` runs one poll now; `CONVEYOR2_NO_SCHEDULER=1` switches it off.

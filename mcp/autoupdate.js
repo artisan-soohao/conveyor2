@@ -18,12 +18,13 @@ const { spawn, spawnSync } = require('child_process');
 const URL = process.env.CONVEYOR2_UPDATE_REPO || 'https://github.com/artisan-soohao/conveyor2.git';
 const THROTTLE_MS = 6 * 3600 * 1000;
 const LOCK_MS = 10 * 60 * 1000;
-const STATE = path.join(os.homedir(), '.conveyor2', 'update.json');
+const { home } = require('../engine/lib/common');
+const STATE_FILE = () => path.join(home(), 'update.json');
 
-const read = () => { try { return JSON.parse(fs.readFileSync(STATE, 'utf8')); } catch { return {}; } };
+const read = () => { try { return JSON.parse(fs.readFileSync(STATE_FILE(), 'utf8')); } catch { return {}; } };
 function write(patch) {
-  fs.mkdirSync(path.dirname(STATE), { recursive: true });
-  fs.writeFileSync(STATE, JSON.stringify({ ...read(), ...patch }, null, 2));
+  fs.mkdirSync(path.dirname(STATE_FILE()), { recursive: true });
+  fs.writeFileSync(STATE_FILE(), JSON.stringify({ ...read(), ...patch }, null, 2));
 }
 
 function remoteSha(url = URL) {

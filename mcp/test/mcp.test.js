@@ -89,7 +89,7 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
   c.notify('notifications/initialized', {});
   const tl = await c.req('tools/list', {});
   const names = tl.result.tools.map(t => t.name).sort().join(',');
-  check(names === 'conveyor_approve_plan,conveyor_doctor,conveyor_init,conveyor_start,conveyor_status', 'lists the five tools', names);
+  check(names === 'conveyor_approve_plan,conveyor_doctor,conveyor_init,conveyor_poll,conveyor_start,conveyor_status', 'lists the six tools', names);
   const bad = await c.req('nope/nope', {});
   check(bad.error && bad.error.code === -32601, 'unknown method is a JSON-RPC error');
 
@@ -193,6 +193,26 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     const y = fs.readFileSync(w.path, 'utf8');
     check(y.includes('probe: "php vendor/bin/phpunit --list-tests"'), 'answering the same test command keeps the list-only probe', y.match(/probe: .*/));
     check(w.answers && w.answers.no_slot_database === true, 'init reports the answers it applied');
+  }
+
+  console.log('\nscheduler');
+  {
+    const sch = require('../scheduler');
+    const cfgm = require('../../engine/lib/config');
+    const jql = sch.buildJql({ label: 'scheduled', status: 'To Do', jql: 'project = KB' });
+    check(/labels = "scheduled" AND status = "To Do"/.test(jql) && /labels not in \("conveyor-running"/.test(jql) && /\(project = KB\)/.test(jql), 'the search wants labelled To Do tickets not already picked', jql);
+    const k = sch.parseKeys('Sure: ["KB-1", "nope", "KB-22"]');
+    check(JSON.stringify(k.keys) === '["KB-1","KB-22"]', 'only ticket keys are taken from the answer', JSON.stringify(k));
+    check(sch.parseKeys('ERROR no jira').error === 'no jira', 'a Jira error is passed on');
+    const base = { scm: { provider: 'github', base: 'main' }, stages: { test: { command: 'x' } } };
+    const off = cfgm.withDefaults(base, repo);
+    check(off.scheduler.enabled === false && off.scheduler.status === 'To Do' && off.scheduler.max_parallel === 3, 'the scheduler is off by default, To Do, 3 at a time');
+    check(cfgm.problems(cfgm.withDefaults({ ...base, scheduler: { enabled: true } }, repo)).some(p => /tracker.provider: jira/.test(p)), 'scheduler needs the Jira tracker');
+    check(cfgm.problems(cfgm.withDefaults({ ...base, tracker: { provider: 'jira' }, scheduler: { enabled: true, max_parallel: 9 }, workspace: { slots: { count: 3 } } }, repo)).some(p => /more than workspace.slots.count/.test(p)), 'max_parallel cannot exceed the slot count');
+    check(cfgm.problems(cfgm.withDefaults({ ...base, tracker: { provider: 'jira' }, scheduler: { enabled: true } }, repo)).length === 0, 'a valid scheduler config has no problems');
+    process.env.CONVEYOR2_HOME = HOME;
+    const res = await sch.tick(repo, { find: async () => ({ keys: ['KB-1'] }) });
+    check(/not enabled/.test(res.error || ''), 'tick does nothing while the scheduler is off', JSON.stringify(res));
   }
 
   c.close();
