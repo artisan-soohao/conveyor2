@@ -63,6 +63,49 @@ Notes from the 2026-12-07 design chat. ✅ = decided, ❓ = still open.
   leads with why it waits. Scheduled tickets waiting get the label
   `conveyor-needs-approval` (the scheduler never re-picks it).
 
+## Scheduler failures you can see, no window storm, slots that come back (2026-12-11)
+
+Found when KB-418 (labelled `scheduled`) was never picked up: every poll's Jira
+search failed ("no project KB") and nothing said so, each poll opened a burst of
+terminal windows, and a gated dummy run held KB's slot-1 for over a day.
+
+- ✅ **The Jira search loads one named MCP server.** `scheduler.mcp_server` (or
+  `tracker.mcp_server`; `mcp_server` in a group) names the Atlassian server; the
+  search runs `claude -p --strict-mcp-config --mcp-config <that server only>`,
+  resolved like Claude Code does (local scope, then `.mcp.json`, then user
+  scope). It is written to a private temp file in `~/.conveyor2` and deleted
+  after. Unset = every configured server, as before. Why: `claude -p` sees only
+  Claude Code's MCP config, never Claude Desktop's connectors, so "use the KB
+  connector" has to be a CLI server; and loading ~40 servers to run one JQL
+  search is slow and was where the windows came from.
+- ✅ **Windows: children get a hidden console, not none.** With `windowsHide`
+  and no inherited handle, Node adds `CREATE_NO_WINDOW`: the child has no
+  console, so each console program it starts (MCP servers wrapped in `cmd`,
+  `npx`, `uv`...) gets a new one, and with Windows Terminal as the default
+  terminal each becomes a terminal window/tab that stays open. One inherited
+  handle (`common.hiddenConsole`: the null device, or the log file) gives the
+  child a hidden console that its descendants share. Checked with the real
+  `claude.exe` and one `cmd`-wrapped MCP server: old options opened 3 Windows
+  Terminal consoles, the new ones none. The run launcher already passed its log
+  handle (so runs were fine); its `git`/`taskkill` calls now use it too, since
+  the detached launcher itself has no console.
+- ✅ **A failed poll is recorded and told.** `scheduler.json` keeps
+  `last_error`, `last_error_at`, `error_streak` per scheduler (top level for a
+  repo's own, `group_health.<name>` for a group), cleared on the next good poll.
+  `conveyor_status` and `conveyor_poll` show it. Notify on the 2nd failure in a
+  row (once per streak, so a broken setup doesn't toast every 7 minutes); a
+  `conveyor_poll` the user ran notifies on any failure. Exceptions in the loop
+  are recorded too, not swallowed. The search's stderr/answer go to
+  `~/.conveyor2/scheduler-search.log`.
+- ✅ **A plan waiting for approval holds its slot for a day, not forever.**
+  `stages.plan.approval_ttl_hours` (default 24, 0 = forever). After it, the slot
+  is freed if it holds nothing unpushed (the plan lives in the run folder and
+  the ticket, and nothing was written yet), the run's `slot_note` says so, and
+  approving later claims a slot again (from base). A slot with work in it is
+  kept, with the reason in the note. Checked from `conveyor_status`,
+  `conveyor_start` and the scheduler loop, so it needs no daemon of its own.
+  `conveyor_status` shows every held slot's age.
+
 ## What gets removed from Conveyor 1
 
 - ✅ **No KB-specific pool script.** Slots come back (see below), but run by

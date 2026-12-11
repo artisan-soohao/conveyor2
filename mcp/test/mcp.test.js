@@ -284,6 +284,148 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     check(/not enabled/.test(res.error || ''), 'tick does nothing while the scheduler is off', JSON.stringify(res));
   }
 
+  console.log('\nscheduler: a failing poll is recorded, shown and notified');
+  {
+    const sch = require('../scheduler');
+    const stateFile = path.join(HOME, 'scheduler.json');
+    const state = () => JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    const group = { label: 'scheduled', status: 'To Do', interval_min: 15, max_parallel: 3, route_prefix: 'repo-', repos: { shop: repo } };
+    const sent = [];
+    const notify = m => { sent.push(m); return true; };
+    const T = 1.9e12, MIN = 60000;
+    const bad = async () => ({ error: 'no project KB' });
+
+    let res = await sch.tickGroup('kb', group, { find: bad, now: T, notify });
+    let h = state().group_health.kb;
+    check(res.error === 'no project KB' && h.last_error === 'no project KB' && h.last_error_at === T && h.error_streak === 1, 'a failed search is recorded in scheduler.json with its time', JSON.stringify(h));
+    check(sent.length === 0, 'one failed poll does not notify yet');
+    res = await sch.tickGroup('kb', group, { find: bad, now: T + 20 * MIN, notify });
+    check(state().group_health.kb.error_streak === 2 && sent.length === 1 && /failing/.test(sent[0].title) && /group kb: no project KB \(2 in a row\)/.test(sent[0].body), 'the second failure in a row sends one desktop notification', JSON.stringify(sent));
+    check(/2 failed polls in a row/.test(sch.describe(res)), 'the poll result says how many polls failed in a row', sch.describe(res));
+    await sch.tickGroup('kb', group, { find: async () => { throw new Error('boom'); }, now: T + 40 * MIN, notify });
+    h = state().group_health.kb;
+    check(h.error_streak === 3 && /Jira search crashed: boom/.test(h.last_error) && sent.length === 1, 'a search that throws is recorded too, and the third failure does not notify again', JSON.stringify(h));
+    const lines = sch.describeHealth(T + 41 * MIN);
+    check(/Scheduler \(group kb\): FAILING.*Jira search crashed: boom \(3 failed poll\(s\) in a row, last 1 min ago\)/.test(lines), 'describeHealth shows the failing scheduler and its error', lines);
+
+    let r = await c.call('conveyor_status');
+    check(/Scheduler \(group kb\): FAILING/.test(r.text) && /Jira search crashed: boom/.test(r.text), 'conveyor_status shows the last poll error', r.text.slice(0, 400));
+    r = await c.call('conveyor_poll');
+    check(/Until now:\n.*Scheduler \(group kb\): FAILING/.test(r.text), 'conveyor_poll shows the last poll error in its result', r.text);
+
+    res = await sch.tickGroup('kb', group, { find: async () => ({ tickets: [] }), now: T + 60 * MIN, notify });
+    h = state().group_health.kb;
+    check(!res.error && h.error_streak === 0 && !('last_error' in h) && !('last_error_at' in h) && h.last_ok_at === T + 60 * MIN, 'a good poll clears the error', JSON.stringify(h));
+    check(/Scheduler \(group kb\): OK/.test(sch.describeHealth(T + 61 * MIN)), 'and the scheduler shows as OK again');
+    await sch.tickGroup('kb', group, { find: bad, now: T + 80 * MIN, notify, force: true });
+    check(sent.length === 2 && /poll failed/.test(sent[1].title), 'a poll the user asked for (conveyor_poll) notifies on its first failure', JSON.stringify(sent));
+    fs.unlinkSync(stateFile);
+  }
+
+  console.log('\nscheduler: the Jira search opens no windows and loads only the named MCP server');
+  {
+    const sch = require('../scheduler');
+    const { hiddenConsole } = require('../../engine/lib/common');
+    const out = path.join(tmp, 'search-argv.json');
+    const claudeDir = path.join(tmp, 'claude-config');
+    fs.mkdirSync(claudeDir, { recursive: true });
+    fs.writeFileSync(path.join(claudeDir, '.claude.json'), JSON.stringify({
+      mcpServers: { 'atlassian-kb': { type: 'stdio', command: 'node', args: ['user-scope.js'] }, other: { command: 'uv', args: ['x'] } },
+      projects: { [repo.replace(/\\/g, '/')]: { mcpServers: { 'atlassian-local': { command: 'node', args: ['local-scope.js'] } } } },
+    }));
+    const saved = { c: process.env.CONVEYOR2_CLAUDE, d: process.env.CLAUDE_CONFIG_DIR };
+    Object.assign(process.env, { CONVEYOR2_CLAUDE: path.join(__dirname, 'fake-claude-search.js'), CLAUDE_CONFIG_DIR: claudeDir, FAKE_SEARCH_OUT: out });
+    const sc = { label: 'scheduled', status: 'To Do' };
+
+    process.env.FAKE_SEARCH_ANSWER = '[{"key":"KB-418","labels":["scheduled"]}]';
+    let res = await sch.findCandidates(repo, sc, 'kotabuku.atlassian.net', 'atlassian-kb');
+    let seen = JSON.parse(fs.readFileSync(out, 'utf8'));
+    check(res.keys && res.keys.join() === 'KB-418', 'the search answer is read', JSON.stringify(res));
+    check(seen.argv.includes('--strict-mcp-config') && Object.keys(seen.mcp.mcpServers).join() === 'atlassian-kb' && seen.mcp.mcpServers['atlassian-kb'].args[0] === 'user-scope.js',
+      'with mcp_server set, claude loads only that server (--strict-mcp-config), as defined in ~/.claude.json', JSON.stringify(seen));
+    const cfgPath = seen.argv[seen.argv.indexOf('--mcp-config') + 1];
+    check(!fs.existsSync(cfgPath), 'the temporary MCP config (it may hold tokens) is deleted after the search');
+    const log = fs.readFileSync(path.join(HOME, 'scheduler-search.log'), 'utf8');
+    check(/fake-search: stderr line/.test(log) && /KB-418/.test(log), 'the search\'s stderr and answer are kept in scheduler-search.log', log);
+
+    await sch.findCandidates(repo, sc, null, 'atlassian-local');
+    seen = JSON.parse(fs.readFileSync(out, 'utf8'));
+    check(seen.mcp && seen.mcp.mcpServers['atlassian-local'].args[0] === 'local-scope.js', 'a server set for this project only (local scope) is found too', JSON.stringify(seen.mcp));
+
+    fs.unlinkSync(out);
+    res = await sch.findCandidates(repo, sc, null, 'nope');
+    check(/MCP server "nope".*not in ~\/\.claude\.json/.test(res.error || '') && !fs.existsSync(out), 'an unknown mcp_server is an error and claude is not started', JSON.stringify(res));
+
+    await sch.findCandidates(repo, sc, null, null);
+    seen = JSON.parse(fs.readFileSync(out, 'utf8'));
+    check(!seen.argv.includes('--strict-mcp-config') && seen.mcp === null, 'with no mcp_server, the search uses every configured server as before');
+
+    process.env.FAKE_SEARCH_ANSWER = 'ERROR no project KB';
+    res = await sch.findCandidates(repo, sc, null, null);
+    check(/^no project KB \(details: .*scheduler-search\.log\)$/.test(res.error || ''), 'a search error points at the log', JSON.stringify(res));
+
+    // Windows: the child must not get CREATE_NO_WINDOW (no console at all), or every
+    // MCP server it starts opens its own terminal window. An inherited handle avoids it.
+    const o = hiddenConsole({ stdio: ['ignore', 'pipe', 'pipe'] });
+    if (process.platform === 'win32') {
+      check(o.windowsHide === true && o.stdio.length === 4 && typeof o.stdio[3] === 'number', 'hiddenConsole adds an inherited handle so the child gets a hidden console its MCP servers share', JSON.stringify(o));
+      const p = hiddenConsole({ stdio: ['ignore', 'pipe', 7] });
+      check(p.stdio.length === 3 && p.windowsHide === true, 'hiddenConsole leaves stdio alone when a handle is already inherited (the launcher\'s log)', JSON.stringify(p));
+      const s = require('../../engine/lib/common').sh('echo ok');
+      check(s.status === 0 && s.stdout.trim() === 'ok', 'sh still returns output with the hidden console');
+    } else check(o.windowsHide === undefined && o.stdio.length === 3, 'hiddenConsole changes nothing off Windows');
+
+    process.env.CONVEYOR2_CLAUDE = saved.c;
+    if (saved.d === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = saved.d;
+    delete process.env.FAKE_SEARCH_ANSWER;
+  }
+
+  console.log('\na plan waiting for approval gives its slot back after approval_ttl_hours');
+  {
+    fs.writeFileSync(cfgFile, goodCfg.replace(/count: \d+/, 'count: 6'));
+    const runsm = require('../runs');
+    const cfgm = require('../../engine/lib/config');
+    const slotState = () => JSON.parse(execFileSync(process.execPath, [path.join(__dirname, '..', '..', 'engine', 'lib', 'slots.js'), 'status', '--repo', repo], { encoding: 'utf8', env: { ...process.env, ...env } })).slots;
+    const dirOf = id => path.join(HOME, 'runs', fs.readdirSync(path.join(HOME, 'runs'))[0], id);
+    const H = 3600000;
+    check(cfgm.withDefaults({ scm: { provider: 'github', base: 'main' } }, repo).stages.plan.approval_ttl_hours === 24, 'approval_ttl_hours defaults to 24');
+    check(cfgm.problems(cfgm.withDefaults({ scm: { provider: 'github', base: 'main' }, stages: { test: { command: 'x' }, plan: { approval_ttl_hours: -1 } } }, repo)).some(p => /approval_ttl_hours/.test(p)), 'a negative approval_ttl_hours is a config problem');
+
+    const g1 = runsm.start({ repo, task: 'gate a plan that nobody approves' });
+    const d1 = await waitDone(g1.id);
+    check(d1 && d1.outcome.status === 'waiting_plan_approval' && !d1.slot_released && /freed after 24h unless approved/.test(d1.slot_note || ''), 'a waiting plan keeps its slot, and the note says for how long', JSON.stringify(d1));
+    let r = await c.call('conveyor_status');
+    check(new RegExp(`slot:    ${d1.slot} .*held \\d+ min, freed in 2[34]h \\d+m unless approved`).test(r.text), 'conveyor_status shows how long the slot has been held and when it is freed', r.text);
+    check(new RegExp(`Slots held \\(shop[^)]*\\): .*${d1.slot} ${d1.key} for \\d+ min`).test(r.text), 'conveyor_status lists the project\'s held slots with their age', r.text.slice(0, 600));
+
+    check(runsm.expireApprovals({ now: Date.now() + 23 * H }).length === 0, 'before approval_ttl_hours nothing is freed');
+    const rcFile = path.join(dirOf(g1.id), 'resolved-config.json');
+    const rc = JSON.parse(fs.readFileSync(rcFile, 'utf8'));
+    fs.writeFileSync(rcFile, JSON.stringify({ ...rc, stages: { ...rc.stages, plan: { ...rc.stages.plan, approval_ttl_hours: 0 } } }));
+    check(runsm.expireApprovals({ now: Date.now() + 1000 * H }).length === 0, 'approval_ttl_hours: 0 keeps the slot forever');
+    fs.writeFileSync(rcFile, JSON.stringify(rc));
+
+    const done = runsm.expireApprovals({ now: Date.now() + 25 * H });
+    const after = runJson(g1.id);
+    check(done.length === 1 && done[0].released && after.slot_released === true && after.approval_expired_at && /freed after 24h waiting for plan approval; approving it claims a slot again/.test(after.slot_note), 'after approval_ttl_hours the slot is freed and the run\'s slot note says so', JSON.stringify(after));
+    check(slotState().find(x => x.slot === d1.slot).status === 'free', 'the slot is free in the slot manager');
+    check(runsm.expireApprovals({ now: Date.now() + 50 * H }).length === 0, 'an expired wait is handled once');
+    r = await c.call('conveyor_status', { run_id: g1.id });
+    check(/freed after 24h waiting for plan approval/.test(r.text), 'conveyor_status shows the freed slot', r.text);
+    r = await c.call('conveyor_approve_plan', { run_id: g1.id });
+    const a1 = await waitDone(runId(r.text));
+    check(a1 && a1.outcome.status === 'pr_opened' && a1.key === d1.key && a1.slot_released, 'approving it later claims a slot again and goes on to a PR', JSON.stringify(a1));
+
+    const g2 = runsm.start({ repo, task: 'gate a plan whose slot has work in it' });
+    const d2 = await waitDone(g2.id);
+    const ws2 = JSON.parse(fs.readFileSync(path.join(dirOf(g2.id), 'journal.json'), 'utf8')).workspace;
+    fs.appendFileSync(path.join(ws2.path, 'package.json'), '\n');
+    runsm.expireApprovals({ now: Date.now() + 25 * H });
+    const after2 = runJson(g2.id);
+    check(!after2.slot_released && /kept .* after 24h waiting for plan approval: it has uncommitted changes/.test(after2.slot_note) && slotState().find(x => x.slot === d2.slot).status === 'claimed', 'a slot with work in it is kept, with the reason in the slot note', JSON.stringify(after2));
+    fs.writeFileSync(cfgFile, goodCfg);
+  }
+
   c.close();
   try { g(['worktree', 'prune'], repo); } catch { }
   await sleep(300);

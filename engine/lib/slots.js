@@ -212,7 +212,25 @@ function status(cfg) {
   return statusBuiltin(cfg);
 }
 
-module.exports = { claim, release, status };
+/* True if a slot holds nothing that isn't on the remote; otherwise the reason.
+ * ws is the run journal's workspace { slot, path, branch }. */
+function isSafe(cfg, ws) {
+  if (!ws || !ws.path || !fs.existsSync(ws.path)) return true;
+  try {
+    const dirty = git(['status', '--porcelain', '--untracked-files=no'], ws.path, { allowFail: true });
+    if (dirty) return 'it has uncommitted changes';
+    const remote = (cfg.scm && cfg.scm.remote) || 'origin';
+    const base = cfg.scm && cfg.scm.base;
+    const pushed = git(['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${ws.branch}`], ws.path, { allowFail: true });
+    const ahead = git(['rev-list', '--count', pushed ? `${remote}/${ws.branch}..HEAD` : `${remote}/${base}..HEAD`], ws.path, { allowFail: true });
+    if (ahead && parseInt(ahead, 10) > 0) return `it has ${ahead} commit(s) not on the remote`;
+    return true;
+  } catch (e) {
+    return `could not check it (${e.message})`;
+  }
+}
+
+module.exports = { claim, release, status, isSafe };
 
 if (require.main === module) {
   const a = process.argv.slice(2);

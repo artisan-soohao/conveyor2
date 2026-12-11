@@ -51,7 +51,7 @@ function withDefaults(c, repo) {
   }
 
   out.stages = out.stages || {};
-  out.stages.plan = { approval: 'auto', ...(out.stages.plan || {}) };
+  out.stages.plan = { approval: 'auto', approval_ttl_hours: 24, ...(out.stages.plan || {}) };
   out.stages.implement = { skill: null, ...(out.stages.implement || {}) };
   out.stages.review = { skill: null, max_fix_loops: 2, ...(out.stages.review || {}) };
   out.stages.test = { infra_signatures: [], ...(out.stages.test || {}) };
@@ -80,6 +80,8 @@ function problems(c) {
     // PRs into a non-protected branch are allowed, just unusual enough to mention.
   }
   if (!APPROVALS.includes(c.stages.plan.approval)) p.push(`stages.plan.approval must be ${APPROVALS.join(', ')}, not "${c.stages.plan.approval}"`);
+  const ttl = c.stages.plan.approval_ttl_hours;
+  if (!(typeof ttl === 'number' && ttl >= 0)) p.push('stages.plan.approval_ttl_hours must be a number of hours (0 = a waiting plan keeps its slot forever)');
   const cx = c.stages.plan.complexity;
   if (cx && cx.max_files !== undefined && !(Number.isInteger(cx.max_files) && cx.max_files >= 1)) p.push('stages.plan.complexity.max_files must be a whole number of at least 1');
   const sc = c.scheduler;

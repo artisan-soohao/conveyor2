@@ -13,7 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
-const { home, readJson, writeJson, slug, fill, which } = require('../engine/lib/common');
+const { home, readJson, writeJson, slug, fill, which, IS_WIN } = require('../engine/lib/common');
 const config = require('../engine/lib/config');
 
 const ENGINE = path.join(__dirname, '..', 'engine');
@@ -22,6 +22,14 @@ const KEY_RE = /^[A-Z][A-Z0-9_]+-\d+$/;
 
 function claudeBin() {
   return process.env.CONVEYOR2_CLAUDE || which('claude');
+}
+
+/* How to spawn claude: a .js stand-in (tests) runs under node; a .cmd/.bat shim
+ * needs a shell on Windows, with every argument quoted. */
+function claudeCommand(claude, claudeArgs) {
+  if (/\.js$/i.test(claude)) return { cmd: process.execPath, args: [claude, ...claudeArgs], shell: false };
+  if (IS_WIN && /\.(cmd|bat)$/i.test(claude)) return { cmd: `"${claude}"`, args: claudeArgs.map(a => `"${String(a).replace(/"/g, '\\"')}"`), shell: true };
+  return { cmd: claude, args: claudeArgs, shell: false };
 }
 
 function pidAlive(pid) {
@@ -61,7 +69,63 @@ function current(r) {
   let active_at = null;
   for (const f of ['journal.json', 'claude.log']) { try { const m = fs.statSync(path.join(r.dir, f)).mtime.toISOString(); if (!active_at || m > active_at) active_at = m; } catch { } }
   let reviews = 0; try { reviews = fs.readdirSync(r.dir).filter(f => /^review-rd+.json$/.test(f)).length; } catch { }
-  return { ...r, state, stage: j.stage || null, outcome, workspace: j.workspace || null, active_at, reviews, test_runs: (j.test_runs || []).length };
+  const out = { ...r, state, stage: j.stage || null, outcome, workspace: j.workspace || null, active_at, reviews, test_runs: (j.test_runs || []).length };
+  // A plan waiting for approval holds its slot; say since when, and for how long it may.
+  if (outcome && outcome.status === 'waiting_plan_approval' && r.slot && !r.slot_released) {
+    out.slot_held_since = r.finished_at || null;
+    out.approval_ttl_hours = approvalTtl(r);
+  }
+  return out;
+}
+
+function approvalTtl(r) {
+  const c = readJson(path.join(r.dir, 'resolved-config.json'), {}) || {};
+  const t = c.stages && c.stages.plan && c.stages.plan.approval_ttl_hours;
+  return typeof t === 'number' && t >= 0 ? t : 24;
+}
+
+/*
+ * A run waiting for plan approval keeps its slot so the approved run can pick
+ * up where it stopped. After stages.plan.approval_ttl_hours (default 24; 0 =
+ * never) the slot is freed, if nothing in it would be lost: the plan lives in
+ * the run folder and the ticket, not the slot, and approving later claims a
+ * slot again (the branch starts from base, as nothing was written). Run from
+ * conveyor_status, conveyor_start and the scheduler loop. Returns what it did.
+ */
+function expireApprovals({ now = Date.now(), except = null } = {}) {
+  const slots = require('../engine/lib/slots');
+  const all = allRuns();
+  const done = [];
+  for (const r of all) {
+    const o = r.outcome || {};
+    if (r.state !== 'finished' || o.status !== 'waiting_plan_approval' || !r.slot || r.slot_released || r.approval_expired_at) continue;
+    if (r.id === except || all.some(x => x.resume_of === r.id)) continue;   // already approved: the new run owns the slot now
+    const ttl = approvalTtl(r);
+    const since = Date.parse(r.finished_at || '');
+    if (!(ttl > 0) || !since || now - since < ttl * 3600000) continue;
+    const runFile = path.join(r.dir, 'run.json');
+    const mark = patch => writeJson(runFile, { ...readJson(runFile, {}), approval_expired_at: new Date(now).toISOString(), ...patch });
+    try {
+      const cfg = readJson(path.join(r.dir, 'resolved-config.json'), null);
+      if (!cfg || !cfg.workspace) continue;
+      const ws = (readJson(path.join(r.dir, 'journal.json'), {}) || {}).workspace || { slot: r.slot };
+      const waited = `${ttl}h waiting for plan approval`;
+      if (cfg.workspace.provider === 'slots') {
+        const entry = (slots.status(cfg).slots || []).find(x => x.slot === r.slot);
+        const ours = entry && entry.status === 'claimed' && entry.task === r.key && (!entry.run_dir || path.resolve(entry.run_dir) === path.resolve(r.dir));
+        if (!ours) { mark({ slot_note: `${r.slot} is no longer held by this run (checked after ${waited})` }); done.push({ id: r.id, slot: r.slot, released: false }); continue; }
+      }
+      const safe = slots.isSafe(cfg, ws);
+      if (safe !== true) { mark({ slot_note: `kept ${r.slot} after ${waited}: ${safe}` }); done.push({ id: r.id, slot: r.slot, released: false }); continue; }
+      slots.release(cfg, r.slot);
+      mark({ slot_released: true, slot_note: `freed after ${waited}; approving it claims a slot again` });
+      done.push({ id: r.id, slot: r.slot, released: true });
+    } catch (e) {
+      mark({ slot_note: `could not free ${r.slot} after its approval wait: ${e.message}` });
+      done.push({ id: r.id, slot: r.slot, released: false, error: e.message });
+    }
+  }
+  return done;
 }
 
 function newId(key) {
@@ -70,6 +134,7 @@ function newId(key) {
 }
 
 function start({ repo, task, resumeOf, scheduled }) {
+  try { expireApprovals({ except: resumeOf ? resumeOf.id : null }); } catch { }   // free slots held past their approval wait before this run needs one
   const cfg = config.load(repo);
   // An approved plan continues as the same kind of run (a scheduled one keeps its labels).
   if (resumeOf && scheduled === undefined) {
@@ -151,4 +216,4 @@ function lastReview(dir) {
   return files.length ? readJson(path.join(dir, files[files.length - 1]), null) : null;
 }
 
-module.exports = { ENGINE, KEY_RE, claudeBin, allRuns, findRun, current, start, approvePlan, logTail, lastReview, pidAlive };
+module.exports = { ENGINE, KEY_RE, claudeBin, claudeCommand, expireApprovals, allRuns, findRun, current, start, approvePlan, logTail, lastReview, pidAlive };

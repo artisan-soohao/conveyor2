@@ -13,22 +13,37 @@
  * the README. A ticket carries a routing label `<route_prefix><repo name>` and
  * the run starts in that repo, which keeps its own .conveyor/config.yml.
  *
- * State: ~/.conveyor2/scheduler.json { last_tick, groups: { name: last_tick }, picked: { KEY: ts } }.
+ * State: ~/.conveyor2/scheduler.json { last_tick, groups: { name: last_tick }, picked: { KEY: ts },
+ * last_error, last_error_at, error_streak, group_health: { name: { last_error, ... } } }.
  * Several MCP servers (Code + Desktop) may be up: last_tick is claimed before
  * work, so only one polls per interval. CONVEYOR2_NO_SCHEDULER=1 disables it.
+ *
+ * A failed poll is never silent: its error is recorded (cleared by the next
+ * good poll), shown by conveyor_status and conveyor_poll, and a desktop
+ * notification goes out when FAIL_NOTIFY_AFTER polls in a row fail. The search's
+ * own output is kept in ~/.conveyor2/scheduler-search.log.
+ *
+ * Windows: the search's `claude -p` starts every configured MCP server. It gets
+ * a hidden console (hiddenConsole) that those servers share, so a poll opens no
+ * terminal windows. scheduler.mcp_server (or tracker.mcp_server; mcp_server in a
+ * group) names the one Atlassian server to load (--strict-mcp-config), which
+ * also stops the search from reaching for the wrong Atlassian connector.
  */
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const config = require('../engine/lib/config');
 const runs = require('./runs');
 
-const { home } = require('../engine/lib/common');
+const { home, readJson, hiddenConsole } = require('../engine/lib/common');
 const { resolveYaml } = require('../engine/lib/yaml');
 const STATE_FILE = () => path.join(home(), 'scheduler.json');
 const DONE_LABELS = ['conveyor-running', 'conveyor-pr-open', 'conveyor-needs-help', 'conveyor-needs-approval'];
 const REPICK_MS = 24 * 3600 * 1000;
 const FIND_TIMEOUT_MS = 4 * 60 * 1000;
+const FAIL_NOTIFY_AFTER = 2;
+const SEARCH_LOG = () => path.join(home(), 'scheduler-search.log');
 
 const readState = () => { try { return JSON.parse(fs.readFileSync(STATE_FILE(), 'utf8')); } catch { return {}; } };
 function writeState(s) { fs.mkdirSync(path.dirname(STATE_FILE()), { recursive: true }); fs.writeFileSync(STATE_FILE(), JSON.stringify(s, null, 2)); }
@@ -39,24 +54,65 @@ function buildJql(sc) {
   return `${parts.join(' AND ')} ORDER BY priority DESC, created ASC`;
 }
 
+/* An MCP server's definition, as Claude Code would resolve it for this repo:
+ * local (~/.claude.json projects[repo]), then project (.mcp.json), then user
+ * (~/.claude.json mcpServers). CLAUDE_CONFIG_DIR moves ~/.claude.json, as it does for claude. */
+function mcpServerConfig(name, repo) {
+  const cj = readJson(path.join(process.env.CLAUDE_CONFIG_DIR || os.homedir(), '.claude.json'), {}) || {};
+  const norm = p => path.resolve(p).replace(/\\/g, '/').toLowerCase();
+  if (repo) {
+    for (const [p, v] of Object.entries(cj.projects || {})) if (norm(p) === norm(repo) && v && v.mcpServers && v.mcpServers[name]) return v.mcpServers[name];
+    const mj = readJson(path.join(repo, '.mcp.json'), {}) || {};
+    if (mj.mcpServers && mj.mcpServers[name]) return mj.mcpServers[name];
+  }
+  return (cj.mcpServers && cj.mcpServers[name]) || null;
+}
+
 /* Ask Jira for candidate tickets (key + labels). Read-only by instruction and by tool denylist. */
-function findCandidates(repo, sc, site) {
+function findCandidates(repo, sc, site, mcpServer) {
   return new Promise(resolve => {
     const claude = runs.claudeBin();
     if (!claude) return resolve({ error: 'claude CLI not found' });
+    const extra = [];
+    let mcpFile = null;
+    if (mcpServer) {
+      const def = mcpServerConfig(mcpServer, repo);
+      if (!def) return resolve({ error: `MCP server "${mcpServer}" (mcp_server in the scheduler config) is not in ~/.claude.json or ${path.join(repo, '.mcp.json')}` });
+      fs.mkdirSync(home(), { recursive: true });
+      // It may carry tokens: private to this user, and gone when the search ends.
+      mcpFile = path.join(home(), `scheduler-mcp-${process.pid}-${Date.now()}.json`);
+      fs.writeFileSync(mcpFile, JSON.stringify({ mcpServers: { [mcpServer]: def } }), { mode: 0o600 });
+      extra.push('--strict-mcp-config', '--mcp-config', mcpFile);
+    }
     const prompt = `Use the Jira search tool (the tool whose name ends in searchJiraIssuesUsingJql) to run exactly this JQL: ${buildJql(sc)}\n` +
       (site ? `Several Atlassian connectors may be connected. Use the one whose accessible resources include the site ${site}; check with the tool ending in getAccessibleAtlassianResources before searching.\n` : '') +
       'Return at most 20 issues. Reply with ONLY a JSON array with one object per issue: {"key":"KB-1","labels":["a","b"]}, or [] if none. ' +
       'This is read-only: do not edit, comment on or transition anything, and do not use any other tool. If you cannot reach Jira, reply with exactly: ERROR <reason>';
-    const IS_WIN = process.platform === 'win32';
-    let cmd = claude, args = ['--permission-mode', 'bypassPermissions', '--disallowedTools', 'Bash,Edit,Write,NotebookEdit', '-p', prompt];
-    let shell = false;
-    if (/\.js$/i.test(cmd)) { args = [cmd, ...args]; cmd = process.execPath; }
-    else if (IS_WIN && /\.(cmd|bat)$/i.test(cmd)) { shell = true; cmd = `"${cmd}"`; args = args.map(a => `"${String(a).replace(/"/g, '\\"')}"`); }
-    let out = '', done = false;
-    const finish = r => { if (!done) { done = true; clearTimeout(timer); resolve(r); } };
-    const child = spawn(cmd, args, { cwd: repo, shell, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: process.env });
-    const timer = setTimeout(() => { try { child.kill(); } catch { } finish({ error: 'Jira search timed out' }); }, FIND_TIMEOUT_MS);
+    const { cmd, args, shell } = runs.claudeCommand(claude, [...extra, '--permission-mode', 'bypassPermissions', '--disallowedTools', 'Bash,Edit,Write,NotebookEdit', '-p', prompt]);
+    const logFile = SEARCH_LOG();
+    let errFd = null;
+    try { fs.mkdirSync(home(), { recursive: true }); errFd = fs.openSync(logFile, 'w'); fs.writeSync(errFd, `[scheduler] ${new Date().toISOString()} search in ${repo}${mcpServer ? ` with only MCP server ${mcpServer}` : ''}\n`); } catch { }
+    let out = '', done = false, child = null, timer = null;
+    const finish = r => {
+      if (done) return;
+      done = true; clearTimeout(timer);
+      if (mcpFile) try { fs.unlinkSync(mcpFile); } catch { }
+      try { fs.appendFileSync(logFile, `\n[scheduler] answer:\n${out}\n`); } catch { }
+      if (r.error) r.error += ` (details: ${logFile})`;
+      resolve(r);
+    };
+    // stderr goes to the log file: an inherited handle, which is also what gives
+    // claude a hidden console instead of none (see hiddenConsole).
+    try {
+      child = spawn(cmd, args, hiddenConsole({ cwd: repo, shell, stdio: ['ignore', 'pipe', errFd === null ? 'ignore' : errFd], env: process.env }));
+    } catch (e) { if (errFd !== null) try { fs.closeSync(errFd); } catch { } return finish({ error: e.message }); }
+    if (errFd !== null) try { fs.closeSync(errFd); } catch { }
+    timer = setTimeout(() => {
+      // The whole tree: with a .cmd shim, killing the shell would leave claude and its MCP servers running.
+      if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], hiddenConsole({}));
+      else try { child.kill(); } catch { }
+      finish({ error: 'Jira search timed out' });
+    }, FIND_TIMEOUT_MS);
     child.stdout.on('data', d => { out += d; });
     child.on('error', e => finish({ error: e.message }));
     child.on('close', () => finish(parseTickets(out)));
@@ -111,8 +167,49 @@ function loadGroups() {
   } catch { return {}; }
 }
 
-/* One poll of one scheduler (a repo's own, or a group). `find` is injectable for tests. */
-async function poll({ stateKey, sc, site, cwd, repoPaths, target, find, force, now }) {
+/* Desktop notification, unless switched off (CONVEYOR2_NO_NOTIFY=1). */
+function notifyDesktop(msg) {
+  if (process.env.CONVEYOR2_NO_NOTIFY === '1') return false;
+  try { return require('./notify').show({ url: null, ...msg }); } catch { return false; }
+}
+
+/* Where a scheduler's health lives in scheduler.json: top level for a repo's own, group_health[name] for a group. */
+function healthOf(state, stateKey) {
+  if (!stateKey) return state;
+  state.group_health = state.group_health || {};
+  return (state.group_health[stateKey] = state.group_health[stateKey] || {});
+}
+
+/* Record how a poll went. Returns the number of failed polls in a row. */
+function recordResult(stateKey, error, now, label) {
+  const s = readState();
+  const h = healthOf(s, stateKey);
+  if (error) {
+    h.last_error = String(error).slice(0, 600);
+    h.last_error_at = now;
+    h.error_streak = (h.error_streak || 0) + 1;
+  } else {
+    delete h.last_error; delete h.last_error_at;
+    h.error_streak = 0;
+    h.last_ok_at = now;
+  }
+  if (label) h.name = label;
+  writeState(s);
+  return h.error_streak;
+}
+
+/* A failed poll: record it, and tell the user once it keeps failing (or at once when they asked for the poll). */
+function failed({ stateKey, label, error, now, force, notify = notifyDesktop }) {
+  const streak = recordResult(stateKey, error, now, label);
+  if (force || streak === FAIL_NOTIFY_AFTER) {
+    notify({ title: force ? 'Conveyor: scheduler poll failed' : 'Conveyor: scheduler polls are failing',
+      body: `${label}: ${String(error).slice(0, 200)}${streak > 1 ? ` (${streak} in a row)` : ''}` });
+  }
+  return { picked: [], skipped: [], error, error_streak: streak };
+}
+
+/* One poll of one scheduler (a repo's own, or a group). `find` and `notify` are injectable for tests. */
+async function poll({ stateKey, label, sc, site, mcpServer, cwd, repoPaths, target, find, force, now, notify = notifyDesktop }) {
   const state = readState();
   const last = stateKey ? (state.groups || {})[stateKey] : state.last_tick;
   if (!force && last && now - last < sc.interval_min * 60000 * 0.8) return { picked: [], skipped: [], error: null, throttled: true };
@@ -124,8 +221,10 @@ async function poll({ stateKey, sc, site, cwd, repoPaths, target, find, force, n
   const room = sc.max_parallel - active.length;
   if (room <= 0) return { picked: [], skipped: [], error: null, full: true };
 
-  const found = await find(cwd, sc, site);
-  if (found.error) return { picked: [], skipped: [], error: found.error };
+  let found;
+  try { found = await find(cwd, sc, site, mcpServer); } catch (e) { found = { error: `Jira search crashed: ${(e && e.message) || e}` }; }
+  if (!found || found.error) return failed({ stateKey, label, error: (found && found.error) || 'no answer from the Jira search', now, force, notify });
+  recordResult(stateKey, null, now, label);
 
   const { routed, unrouted } = target(found.tickets || (found.keys || []).map(k => ({ key: k, labels: [] })));
   const picked = [], skipped = unrouted.map(u => `${u.key} (${u.reason})`);
@@ -140,42 +239,85 @@ async function poll({ stateKey, sc, site, cwd, repoPaths, target, find, force, n
   }
   for (const k of Object.keys(st.picked)) if (now - st.picked[k] > 7 * 86400000) delete st.picked[k];
   writeState(st);
-  if (picked.length) { try { require('./notify').show({ title: 'Conveyor: scheduled pickup', body: picked.join(', '), url: null }); } catch { } }
+  if (picked.length) notify({ title: 'Conveyor: scheduled pickup', body: picked.join(', ') });
   return { picked, skipped, error: null };
 }
 
 /* A repo's own scheduler (scheduler: in its .conveyor/config.yml). */
-async function tick(repo, { find = findCandidates, force = false, now = Date.now() } = {}) {
+async function tick(repo, { find = findCandidates, force = false, now = Date.now(), notify = notifyDesktop } = {}) {
   const cfg = config.load(repo);
   const sc = cfg.scheduler;
   if (!sc.enabled) return { picked: [], skipped: [], error: 'scheduler is not enabled in .conveyor/config.yml' };
+  const label = path.basename(cfg.project.repo);
   const problems = config.problems(cfg);
-  if (problems.length) return { picked: [], skipped: [], error: problems.join('; ') };
-  return poll({ stateKey: null, sc, site: cfg.tracker.site, cwd: repo, repoPaths: [cfg.project.repo], find, force, now,
+  if (problems.length) return failed({ stateKey: null, label, error: `.conveyor/config.yml: ${problems.join('; ')}`, now, force, notify });
+  return poll({ stateKey: null, label, sc, site: cfg.tracker.site, mcpServer: sc.mcp_server || cfg.tracker.mcp_server || null,
+    cwd: repo, repoPaths: [cfg.project.repo], find, force, now, notify,
     target: tickets => ({ routed: tickets.map(t => ({ key: t.key, repo })), unrouted: [] }) });
 }
 
 /* A group: one Jira project, several repos. */
-async function tickGroup(name, group, { find = findCandidates, force = false, now = Date.now() } = {}) {
+async function tickGroup(name, group, { find = findCandidates, force = false, now = Date.now(), notify = notifyDesktop } = {}) {
   const first = Object.values(group.repos)[0];
-  return poll({ stateKey: name, sc: group, site: group.site, cwd: first, repoPaths: Object.values(group.repos), find, force, now,
+  return poll({ stateKey: name, label: `group ${name}`, sc: group, site: group.site, mcpServer: group.mcp_server || null,
+    cwd: first, repoPaths: Object.values(group.repos), find, force, now, notify,
     target: tickets => route(tickets, group) });
 }
 
 /* Everything configured, once. Used by conveyor_poll. */
 async function pollAll(resolveRepo, opts = {}) {
   const out = [];
+  // One scheduler that throws must neither stop the others nor vanish: record it.
+  const guard = async (stateKey, label, fn) => {
+    try { return await fn(); } catch (e) {
+      return failed({ stateKey, label, error: `poll crashed: ${(e && e.message) || e}`, now: opts.now || Date.now(), force: opts.force, notify: opts.notify });
+    }
+  };
   let repo = null, cfg = null;
   try { repo = resolveRepo(); cfg = config.load(repo); } catch { }
-  if (cfg && cfg.scheduler.enabled) out.push(['this project', await tick(repo, opts)]);
-  for (const [name, g] of Object.entries(loadGroups())) out.push([name, await tickGroup(name, g, opts)]);
+  if (cfg && cfg.scheduler.enabled) out.push(['this project', await guard(null, path.basename(cfg.project.repo), () => tick(repo, opts))]);
+  for (const [name, g] of Object.entries(loadGroups())) out.push([name, await guard(name, `group ${name}`, () => tickGroup(name, g, opts))]);
   return out;
+}
+
+/* How each scheduler's polls have been going, from scheduler.json. */
+function health() {
+  const s = readState();
+  const pick = h => ({ last_error: h.last_error || null, last_error_at: h.last_error_at || null, error_streak: h.error_streak || 0, last_ok_at: h.last_ok_at || null });
+  const out = [];
+  if (s.last_tick || s.last_error) out.push({ name: s.name || 'this project', last_tick: s.last_tick || null, ...pick(s) });
+  const gh = s.group_health || {};
+  for (const n of new Set([...Object.keys(s.groups || {}), ...Object.keys(gh)])) out.push({ name: `group ${n}`, last_tick: (s.groups || {})[n] || null, ...pick(gh[n] || {}) });
+  return out;
+}
+
+function age(ms) {
+  const m = Math.max(0, Math.round(ms / 60000));
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  return h < 48 ? `${h}h ${m % 60}m` : `${Math.floor(h / 24)}d ${h % 24}h`;
+}
+
+/* Lines for conveyor_status / conveyor_poll; '' when no scheduler has run yet. */
+function describeHealth(now = Date.now()) {
+  return health().map(h => {
+    const when = h.last_tick ? `last poll ${age(now - h.last_tick)} ago` : 'not polled yet';
+    if (h.last_error) return `Scheduler (${h.name}): FAILING, ${when}: ${h.last_error} (${h.error_streak} failed poll(s) in a row, last ${age(now - h.last_error_at)} ago)`;
+    return `Scheduler (${h.name}): OK, ${when}`;
+  }).join('\n');
 }
 
 /* Starts polling in this MCP server. Quiet and harmless when nothing is configured. */
 function startLoop(resolveRepo) {
   if (process.env.CONVEYOR2_NO_SCHEDULER === '1') return;
-  const run = () => { pollAll(resolveRepo).catch(() => { }); };
+  const run = () => {
+    // Plans left waiting past stages.plan.approval_ttl_hours give their slot back.
+    try { runs.expireApprovals(); } catch (e) { process.stderr.write(`conveyor: approval expiry failed: ${e.message}\n`); }
+    pollAll(resolveRepo).catch(e => {
+      process.stderr.write(`conveyor: scheduler poll crashed: ${e && e.stack || e}\n`);
+      try { failed({ stateKey: null, label: 'scheduler', error: `poll crashed: ${(e && e.message) || e}`, now: Date.now() }); } catch { }
+    });
+  };
   let every = 15;
   try { const c = config.load(resolveRepo()); if (c.scheduler.enabled) every = Math.min(every, c.scheduler.interval_min); } catch { }
   for (const g of Object.values(loadGroups())) every = Math.min(every, g.interval_min);
@@ -184,7 +326,7 @@ function startLoop(resolveRepo) {
 }
 
 function describe(r) {
-  if (r.error) return `Scheduler: ${r.error}`;
+  if (r.error) return `Scheduler: ${r.error}${r.error_streak > 1 ? ` (${r.error_streak} failed polls in a row)` : ''}`;
   if (r.throttled) return 'Scheduler: polled recently; try again later.';
   if (r.full) return 'Scheduler: all scheduled-run slots are busy.';
   const out = [r.picked.length ? `Scheduler picked up: ${r.picked.join(', ')}. Follow them with conveyor_status.` : 'Scheduler: no new labelled tickets.'];
@@ -192,4 +334,5 @@ function describe(r) {
   return out.join('\n');
 }
 
-module.exports = { tick, tickGroup, pollAll, startLoop, buildJql, parseKeys, parseTickets, route, loadGroups, describe, DONE_LABELS };
+module.exports = { tick, tickGroup, pollAll, startLoop, buildJql, parseKeys, parseTickets, route, loadGroups, describe, describeHealth, health, age,
+  findCandidates, mcpServerConfig, FAIL_NOTIFY_AFTER, DONE_LABELS };

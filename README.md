@@ -111,6 +111,11 @@ run stops before writing code. A run that crashes keeps its slot, and the next
 run of the same task picks it up. A project with its own pool script can use
 `workspace.provider: script` instead.
 
+A run waiting for plan approval keeps its slot for `stages.plan.approval_ttl_hours`
+(default 24; `0` = no limit). After that the slot is freed, unless it holds work
+that isn't on the remote; approving the plan later claims a slot again.
+`conveyor_status` shows each held slot and how long it has been held.
+
 ## Always blocked
 
 The background run uses `bypassPermissions`, so the guardrail hooks in
@@ -152,9 +157,14 @@ scheduler:
   max_parallel: 3       # never more than workspace.slots.count
   # jql: project = KB   # optional extra filter
   plan_approval: by_complexity   # default; or auto (never stop) / gated (always stop)
+  # mcp_server: atlassian-kb     # search Jira with only this MCP server (see below)
 ```
 
 The run swaps the label `scheduled` to `conveyor-running`, then `conveyor-pr-open`, `conveyor-needs-approval` or `conveyor-needs-help`. To re-queue a ticket, put `scheduled` back. `conveyor_poll` runs one poll now; `CONVEYOR2_NO_SCHEDULER=1` switches it off.
+
+Each poll asks Jira through a short `claude -p` search. **Set `mcp_server`** (here, or `tracker.mcp_server`; `mcp_server` in a group) to the name of the Atlassian MCP server for this Jira site, as `claude mcp list` shows it. The search then loads only that server (`--strict-mcp-config`) instead of every MCP server you have, so it starts faster and can't pick the wrong Atlassian connector. It must be a Claude Code server (`~/.claude.json`, or the repo's `.mcp.json`): Claude Desktop's own connectors are not visible to `claude -p`. On Windows the search, like every background run, runs under a hidden console, so it opens no terminal windows.
+
+A failed poll is not silent. Its error is kept in `~/.conveyor2/scheduler.json` (`last_error`, `last_error_at`, `error_streak`; cleared by the next good poll) and shown by `conveyor_status` and `conveyor_poll`. When two polls in a row fail you get one desktop notification (a `conveyor_poll` you ran notifies on its first failure). The search's own output is in `~/.conveyor2/scheduler-search.log`.
 
 ### Plan approval by complexity
 

@@ -107,6 +107,17 @@ const TOOLS = [
   },
 ];
 
+/* The current project's claimed slots and how long each has been held. '' if none or unknown. */
+function slotHolders() {
+  try {
+    const cfg = config.load(resolveRepo());
+    if (cfg.workspace.provider !== 'slots') return '';
+    const held = (slots.status(cfg).slots || []).filter(x => x.status === 'claimed');
+    if (!held.length) return '';
+    return `Slots held (${cfg.project.slug}): ` + held.map(x => `${x.slot} ${x.task}${x.claimed_at ? ` for ${scheduler.age(Date.now() - Date.parse(x.claimed_at))}` : ''}`).join('; ');
+  } catch { return ''; }
+}
+
 function describeRun(r, detail) {
   const o = r.outcome || {};
   const lines = [
@@ -118,7 +129,16 @@ function describeRun(r, detail) {
   ];
   if (o.status) lines.push(`  outcome: ${o.status}${o.summary ? ` — ${o.summary}` : ''}`);
   if (o.pr_url) lines.push(`  PR:      ${o.pr_url}`);
-  if (r.slot || (r.workspace && r.workspace.slot)) lines.push(`  slot:    ${r.slot || r.workspace.slot}${r.slot_released ? ' (freed)' : r.slot_note ? ` (${r.slot_note})` : ''}`);
+  if (r.slot || (r.workspace && r.workspace.slot)) {
+    let s = `  slot:    ${r.slot || r.workspace.slot}${r.slot_released ? (r.slot_note ? ` (${r.slot_note})` : ' (freed)') : r.slot_note ? ` (${r.slot_note})` : ''}`;
+    // A plan waiting for approval holds its slot: how long so far, and until when.
+    if (r.slot_held_since) {
+      const held = Date.now() - Date.parse(r.slot_held_since);
+      s += `, held ${scheduler.age(held)}`;
+      if (r.approval_ttl_hours > 0) s += held >= r.approval_ttl_hours * 3600000 ? ', past its approval wait: freed at the next check' : `, freed in ${scheduler.age(r.approval_ttl_hours * 3600000 - held)} unless approved`;
+    }
+    lines.push(s);
+  }
   if (r.state === 'running' || r.state === 'starting') {
     const ago = r.active_at ? Math.round((Date.now() - Date.parse(r.active_at)) / 60000) : null;
     lines.push(`  progress: ${r.reviews ? `review round ${r.reviews}, ` : ''}${r.test_runs} test run(s)${ago !== null ? `, last activity ${ago} min ago` : ''}`);
@@ -152,10 +172,12 @@ const handlers = {
       'use conveyor_status to follow it.';
   },
   conveyor_status({ run_id }) {
+    try { runs.expireApprovals(); } catch { }
     if (run_id) return describeRun(runs.current(runs.findRun(run_id)), true);
+    const head = [scheduler.describeHealth(), slotHolders()].filter(Boolean);
     const list = runs.allRuns().slice(0, 10).map(runs.current);
-    if (!list.length) return 'No Conveyor runs on this machine yet. Start one with conveyor_start.';
-    return list.map(r => describeRun(r, false)).join('\n\n');
+    if (!list.length) return [...head, 'No Conveyor runs on this machine yet. Start one with conveyor_start.'].join('\n\n');
+    return [...head, ...list.map(r => describeRun(r, false))].join('\n\n');
   },
   conveyor_approve_plan({ run_id }) {
     const r = runs.approvePlan(run_id);
@@ -163,8 +185,11 @@ const handlers = {
   },
   conveyor_poll({ repo }) {
     if (repo) resolveRepo(repo);
-    scheduler.pollAll(() => resolveRepo(repo), { force: true }).catch(() => { });
-    return 'Polling Jira for scheduled tickets in the background (about a minute). New runs show up in conveyor_status and a desktop notification.';
+    const before = scheduler.describeHealth();
+    // pollAll records any failure itself; a forced poll also notifies on failure.
+    scheduler.pollAll(() => resolveRepo(repo), { force: true }).catch(e => process.stderr.write(`conveyor: poll crashed: ${e && e.stack || e}\n`));
+    return 'Polling Jira for scheduled tickets in the background (about a minute). New runs show up in conveyor_status and a desktop notification; ' +
+      'so does a failed poll (conveyor_status shows its error).' + (before ? `\n\nUntil now:\n${before}` : '');
   },
   conveyor_init({ repo, overwrite, answers }) {
     const root = resolveRepo(repo);

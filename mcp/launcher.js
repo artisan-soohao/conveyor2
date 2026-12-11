@@ -17,7 +17,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
-const { readJson, writeJson, git, which, IS_WIN } = require('../engine/lib/common');
+const { readJson, writeJson, which, IS_WIN, hiddenConsole } = require('../engine/lib/common');
 const slots = require('../engine/lib/slots');
 const notify = require('./notify');
 const { createFormatter } = require('./stream-log');
@@ -44,9 +44,7 @@ for (const d of addDirs) claudeArgs.push('--add-dir', d);
 claudeArgs.push('--permission-mode', 'bypassPermissions', '--output-format', 'stream-json', '--verbose', '-p', PROMPT);
 
 // CONVEYOR2_CLAUDE may point at a .js stand-in (tests) or a .cmd shim.
-let cmd = run.claude, args = claudeArgs, shell = false;
-if (/\.js$/i.test(cmd)) { args = [cmd, ...claudeArgs]; cmd = process.execPath; }
-else if (IS_WIN && /\.(cmd|bat)$/i.test(cmd)) { shell = true; cmd = `"${cmd}"`; args = claudeArgs.map(a => `"${String(a).replace(/"/g, '\\"')}"`); }
+const { cmd, args, shell } = require('./runs').claudeCommand(run.claude, claudeArgs);
 
 // Tools installed after this process started (e.g. glab via winget) are not on
 // the inherited PATH; put the folders where they were found in front of it.
@@ -55,10 +53,13 @@ const runPath = Array.from(new Set([...toolDirs, ...(process.env.PATH || '').spl
 
 const log = fs.openSync(path.join(runDir, 'claude.log'), 'a');
 fs.writeSync(log, `[launcher] ${new Date().toISOString()} starting: ${run.claude} (cwd ${run.repo})\n`);
-const child = spawn(cmd, args, {
-  cwd: run.repo, shell, windowsHide: true, stdio: ['ignore', 'pipe', log],
+// This launcher is detached and has no console. stderr goes to the log (an
+// inherited handle), so Claude gets a hidden console of its own and the MCP
+// servers it starts share it: no terminal window per server (hiddenConsole).
+const child = spawn(cmd, args, hiddenConsole({
+  cwd: run.repo, shell, stdio: ['ignore', 'pipe', log],
   env: { ...process.env, PATH: runPath, CONVEYOR2_RUN_DIR: runDir, MSYS_NO_PATHCONV: '1' },
-});
+}));
 update({ claude_pid: child.pid });
 
 // Raw events go to claude.jsonl; one readable line per action goes to claude.log.
@@ -72,7 +73,7 @@ let timedOut = false;
 const timer = setTimeout(() => {
   timedOut = true;
   fs.writeSync(log, `\n[launcher] hard timeout after ${limitMin} minutes; stopping the run\n`);
-  if (IS_WIN) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F']);
+  if (IS_WIN) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], hiddenConsole({}));
   else try { child.kill('SIGTERM'); } catch { }
 }, limitMin * 60000);
 
@@ -110,12 +111,15 @@ function finish(code, err) {
   const freeing = ['pr_opened', 'needs_detail', 'plan_rejected', 'env_failed', 'blocked'].includes(outcome.status)
     || (outcome.status === 'needs_help' && outcome.pr_url);
   if (ws.slot && freeing) {
-    const safe = slotIsSafe(ws);
+    const safe = slots.isSafe(cfg, ws);
     if (safe === true) {
       try { slots.release(cfg, ws.slot); slotReleased = true; } catch (e) { slotNote = `could not free ${ws.slot}: ${e.message}`; }
     } else slotNote = `kept ${ws.slot}: ${safe}`;
   } else if (ws.slot) {
-    slotNote = `kept ${ws.slot} (${outcome.status}${outcome.status === 'waiting_plan_approval' ? '' : ': work may be in it'})`;
+    const ttl = cfg.stages && cfg.stages.plan && cfg.stages.plan.approval_ttl_hours;
+    slotNote = outcome.status === 'waiting_plan_approval'
+      ? `kept ${ws.slot} (waiting_plan_approval${ttl > 0 ? `; freed after ${ttl}h unless approved` : ''})`
+      : `kept ${ws.slot} (${outcome.status}: work may be in it)`;
   }
 
   update({
@@ -128,21 +132,4 @@ function finish(code, err) {
   const sent = notify.runFinished({ key: run.key, outcome, enabled: !(cfg.notify && cfg.notify.desktop === false) });
   update({ notified: sent });
   process.exit(0);
-}
-
-/* True if the slot holds nothing that isn't on the remote; otherwise a reason. */
-function slotIsSafe(ws) {
-  if (!ws.path || !fs.existsSync(ws.path)) return true;
-  try {
-    const dirty = git(['status', '--porcelain', '--untracked-files=no'], ws.path, { allowFail: true });
-    if (dirty) return 'it has uncommitted changes';
-    const remote = (cfg.scm && cfg.scm.remote) || 'origin';
-    const base = cfg.scm && cfg.scm.base;
-    const pushed = git(['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${ws.branch}`], ws.path, { allowFail: true });
-    const ahead = git(['rev-list', '--count', pushed ? `${remote}/${ws.branch}..HEAD` : `${remote}/${base}..HEAD`], ws.path, { allowFail: true });
-    if (ahead && parseInt(ahead, 10) > 0) return `it has ${ahead} commit(s) not on the remote`;
-    return true;
-  } catch (e) {
-    return `could not check it (${e.message})`;
-  }
 }

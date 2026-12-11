@@ -48,20 +48,44 @@ function bash() {
   return bashPath;
 }
 
+/*
+ * Windows: options that start a console program with no visible window, and
+ * whose own children (MCP servers, git helpers, php...) get no window either.
+ *
+ * windowsHide alone is not enough. When none of the child's stdio is an
+ * inherited handle, Node (libuv) also adds CREATE_NO_WINDOW: the child then has
+ * no console at all, so every console program IT starts gets a brand-new,
+ * visible console (with Windows Terminal as the default console host, one
+ * terminal window each). Inheriting one handle (here: the null device, as an
+ * extra fd) makes Windows give the child a hidden console instead (or share
+ * ours), and its children share that hidden console. Elsewhere: unchanged.
+ */
+let nulFd;
+function hiddenConsole(opts = {}) {
+  if (!IS_WIN) return opts;
+  let stdio = opts.stdio === undefined ? 'pipe' : opts.stdio;
+  if (typeof stdio === 'string') stdio = [stdio, stdio, stdio];
+  if (!stdio.some(s => typeof s === 'number' || s === 'inherit')) {
+    if (nulFd === undefined) { try { nulFd = fs.openSync(os.devNull || '\\\\.\\nul', 'r'); } catch { nulFd = null; } }
+    if (nulFd !== null) stdio = [...stdio, nulFd];
+  }
+  return { ...opts, stdio, windowsHide: true };
+}
+
 /* Run a shell command (sh syntax). Never throws; returns spawnSync's result. */
 function sh(cmd, opts = {}) {
   // -l: run project commands with the user's shell profile (e.g. Herd adds php there).
-  return spawnSync(bash(), ['-lc', cmd], {
+  return spawnSync(bash(), ['-lc', cmd], hiddenConsole({
     cwd: opts.cwd || process.cwd(),
     encoding: 'utf8',
     timeout: opts.timeout || 120000,
     maxBuffer: 64 * 1024 * 1024,
     env: { ...process.env, MSYS_NO_PATHCONV: '1', CHERE_INVOKING: '1', ...(opts.env || {}) },
-  });
+  }));
 }
 
 function git(args, cwd, opts = {}) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync('git', args, hiddenConsole({ cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }));
   if (r.status !== 0 && !opts.allowFail) {
     throw new Error(`git ${args.join(' ')} failed: ${(r.stderr || r.stdout || '').trim()}`);
   }
@@ -129,4 +153,4 @@ function hashFiles(root, files) {
   return h.digest('hex').slice(0, 12);
 }
 
-module.exports = { IS_WIN, home, expand, readJson, writeJson, bash, sh, git, which, projectSlug, slug, withLock, fill, hashFiles };
+module.exports = { IS_WIN, hiddenConsole, home, expand, readJson, writeJson, bash, sh, git, which, projectSlug, slug, withLock, fill, hashFiles };
