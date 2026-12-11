@@ -27,6 +27,18 @@
       }
     },
 
+    "run": {
+      "type": "object",
+      "description": "What a run's Claude Code loads besides the engine. Unset, a run loads every MCP server, claude.ai connector and plugin the user has, and pays for them on every turn.",
+      "additionalProperties": false,
+      "properties": {
+        "mcp_servers": { "type": "array", "items": { "type": "string" },
+          "description": "The only MCP servers a run loads (names as in claude mcp list: local, project .mcp.json or user scope), e.g. [atlassian-kb, GitLab, gitnexus]. Set, it also keeps claude.ai connectors out and switches off every plugin except the engine, the plugins of the skills this config names and run.plugins. Conveyor's own server is not needed inside a run." },
+        "plugins": { "type": "array", "items": { "type": "string" }, "default": [],
+          "description": "Extra plugins (by name) a lean run keeps, beyond those of stages.*.skill and preflight skill: services." }
+      }
+    },
+
     "tracker": {
       "type": "object",
       "additionalProperties": false,

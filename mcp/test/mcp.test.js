@@ -33,6 +33,14 @@ g(['add', '-A'], repo); g(['commit', '-qm', 'base'], repo); g(['push', '-q', 'or
 g(['remote', 'set-head', 'origin', 'main'], repo);
 fs.writeFileSync(path.join(repo, '.env'), 'APP_KEY=x\n');
 
+const CLAUDE_DIR = path.join(tmp, 'claude-home');
+fs.mkdirSync(path.join(CLAUDE_DIR, 'plugins', 'synced', 'org-1', 'data', '.claude-plugin'), { recursive: true });
+fs.mkdirSync(path.join(CLAUDE_DIR, 'plugins', 'synced', 'org-1', 'review-std~g2'), { recursive: true });
+fs.writeFileSync(path.join(CLAUDE_DIR, 'plugins', 'synced', 'org-1', 'data', '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'data' }));
+fs.writeFileSync(path.join(CLAUDE_DIR, 'plugins', 'installed_plugins.json'), JSON.stringify({ version: 2, plugins: { 'es-mcp@uploads': [{}], 'keep-me@market': [{}] } }));
+fs.writeFileSync(path.join(CLAUDE_DIR, 'settings.json'), JSON.stringify({ enabledPlugins: { 'understand@ua': true }, hooks: {} }));
+fs.writeFileSync(path.join(CLAUDE_DIR, '.claude.json'), JSON.stringify({ mcpServers: { 'jira-x': { type: 'stdio', command: 'node', args: ['jira.js'], env: { TOKEN: 'secret' } }, slack: { type: 'http', url: 'https://x' } } }));
+
 class Client {
   constructor(cwd, env) {
     this.p = spawn(process.execPath, [CLI], { cwd, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -81,7 +89,7 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
 
 (async () => {
   // No background scheduler loop: the tests drive polls and auto-resume themselves.
-  const env = { CONVEYOR2_HOME: HOME, CONVEYOR2_CLAUDE: FAKE, CONVEYOR2_NO_NOTIFY: '1', CONVEYOR2_NO_SCHEDULER: '1' };
+  const env = { CONVEYOR2_HOME: HOME, CONVEYOR2_CLAUDE: FAKE, CONVEYOR2_NO_NOTIFY: '1', CONVEYOR2_NO_SCHEDULER: '1', CLAUDE_CONFIG_DIR: CLAUDE_DIR };
   const c = new Client(repo, env);
 
   console.log('\nprotocol');
@@ -146,8 +154,45 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
   check(/\] Bash: git status \(Check the slot\)/.test(log1) && /session started \(model fake-model\)/.test(log1), 'claude.log shows each action as a readable line', log1);
   check(/"tool_use"/.test(fs.readFileSync(path.join(runDir1, 'claude.jsonl'), 'utf8')), 'the raw events are kept in claude.jsonl');
   check(g(['rev-parse', '--abbrev-ref', 'HEAD'], repo) === 'main' && !fs.existsSync(path.join(repo, 'deps.txt')), 'your own checkout is untouched');
+  check(fenv.CLAUDE_CODE_DISABLE_AUTO_MEMORY === '1', 'a run never loads the user\'s auto-memory', JSON.stringify(fenv));
+  check(!argv.includes('--strict-mcp-config') && !argv.includes('--mcp-config') && !argv.includes('--settings'), 'with run.mcp_servers unset, claude loads MCP servers and plugins as before', JSON.stringify(argv));
+  check(/run\.mcp_servers is not set/.test(log1), 'and claude.log says how to load less', log1.slice(0, 600));
   r = await c.call('conveyor_status', { run_id: id1 });
   check(/pr_opened/.test(r.text) && /https:\/\/example\.test\/pr\//.test(r.text) && /\(freed\)/.test(r.text), 'status shows the outcome, PR link and freed slot', r.text);
+
+  console.log('\na lean run loads only the MCP servers and plugins it needs');
+  {
+    const cfgPath = path.join(repo, '.conveyor', 'config.yml');
+    const before = fs.readFileSync(cfgPath, 'utf8');
+    fs.writeFileSync(cfgPath, before + '\nrun:\n  mcp_servers: [jira-x, no-such-server]\n  plugins: [keep-me]\n');
+    r = await c.call('conveyor_start', { task: 'add a lean file' });
+    const idL = runId(r.text);
+    const doneL = await waitDone(idL);
+    fs.writeFileSync(cfgPath, before);
+    check(doneL && doneL.outcome && doneL.outcome.status === 'pr_opened', 'the lean run still reaches a PR', JSON.stringify(doneL));
+    const dirL = path.join(HOME, 'runs', fs.readdirSync(path.join(HOME, 'runs'))[0], idL);
+    const argvL = JSON.parse(fs.readFileSync(path.join(dirL, 'fake-argv.json'), 'utf8'));
+    const lean = JSON.parse(fs.readFileSync(path.join(dirL, 'fake-lean.json'), 'utf8'));
+    check(argvL.includes('--strict-mcp-config') && lean.mcp && lean.settings, 'claude gets --strict-mcp-config, an --mcp-config file and a --settings file', JSON.stringify(argvL));
+    check(lean.mcp && JSON.stringify(Object.keys(lean.mcp.body.mcpServers)) === '["jira-x"]' && lean.mcp.body.mcpServers['jira-x'].env.TOKEN === 'secret',
+      'the --mcp-config file holds only the listed servers that exist, with their full definition', JSON.stringify(lean.mcp));
+    const ep = lean.settings ? lean.settings.body.enabledPlugins : {};
+    check(ep['es-mcp@uploads'] === false && ep['understand@ua'] === false && ep['data@synced'] === false && ep['review-std@synced'] === false && ep['es-mcp@synced'] === false,
+      'every other installed, enabled and claude.ai-synced plugin is switched off', JSON.stringify(ep));
+    check(!('keep-me@market' in ep) && !('keep-me@synced' in ep) && !Object.keys(ep).some(k => /^conveyor2@/.test(k)), 'run.plugins and the engine stay on', JSON.stringify(ep));
+    check(lean.mcp && !fs.existsSync(lean.mcp.path) && !fs.existsSync(lean.settings.path), 'both files are removed when the run ends');
+    const logL = fs.readFileSync(path.join(dirL, 'claude.log'), 'utf8');
+    check(/"no-such-server".*goes without it/.test(logL) && /lean run: MCP servers jira-x/.test(logL), 'claude.log names a missing server and what the run loads', logL.slice(0, 800));
+  }
+  {
+    const lean = require('../lean');
+    check(JSON.stringify(lean.neededPlugins({ stages: { implement: { skill: 'laravel-implementation-standards' }, review: { skill: 'laravel-code-review:laravel-code-review' } },
+      preflight: { services: [{ name: 'es', start: 'skill:local-elastic' }, { name: 'db', start: 'docker start db' }] }, run: { plugins: ['extra'] } })) ===
+      JSON.stringify(['laravel-implementation-standards', 'laravel-code-review', 'local-elastic', 'extra']), 'the plugins of the configured skills and services are kept');
+    const cfgm = require('../../engine/lib/config');
+    check(cfgm.problems(cfgm.withDefaults({ scm: { base: 'main', provider: 'github' }, stages: { test: { command: 'x' } }, run: { mcp_servers: 'GitLab' } }, repo)).some(x => /run\.mcp_servers/.test(x)),
+      'run.mcp_servers that is not a list is a config problem');
+  }
 
   console.log('\na crash keeps its slot');
   r = await c.call('conveyor_start', { task: 'crash halfway please' });

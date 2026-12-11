@@ -335,3 +335,43 @@ Not done yet:
 - Your own global Claude Code hooks also fire inside background runs.
 - The agents' prompts still use KB examples; they work, but read as KB-flavoured.
 - The open questions above.
+
+## Lean runs: only the MCP servers and plugins a run needs (2026-12-12)
+
+Every KB run's `system:init` showed ~40 MCP servers (all claude.ai connectors), 170-180 tools,
+92 skills, 29 agents and the user's personal auto-memory for the repo, all on every turn.
+`run.mcp_servers` in the project config (mcp/lean.js) now gives a run only those servers, and only
+the engine plus the plugins of the configured skills; auto-memory is off for every run.
+
+Measured with Claude Code 2.1.341 in the KB repo, the launcher's exact command shape, a trivial
+prompt, first assistant turn (input = cache_creation + cache_read + uncached):
+
+| | MCP servers | tools (mcp) | skills | agents | plugins | auto-memory | first turn input |
+|---|---|---|---|---|---|---|---|
+| before | 42 (31 claude.ai) | 186 (150) | 96 | 30 | 30 | loaded | 70,387 (39,891 + 30,494 + 2) |
+| after (`run.mcp_servers: [atlassian-kb, GitLab, gitnexus]`) | 3 | 167 (131) | 55 | 14 | 9 | off | 53,157 (14,535 + 38,620 + 2) |
+
+-17,230 tokens (-24%) on every turn of the main session, before the run skill loads.
+
+What was verified, not assumed:
+- `--strict-mcp-config` alone keeps claude.ai connectors and plugin MCP servers out (42 -> 3); no
+  `ENABLE_CLAUDEAI_MCP_SERVERS` needed.
+- `--settings <file>` with `enabledPlugins: { id: false }` switches plugins off and merges with user
+  settings: user hooks (UserPromptSubmit, the gitnexus Pre/PostToolUse, Stop) and the engine guards
+  still fire (`--include-hook-events`). `--setting-sources` was not used: it would drop them.
+- A claude.ai-synced plugin that is also installed from a marketplace shows under its marketplace id
+  but stays on until `<name>@synced` is switched off too, so lean.js switches off both ids.
+- `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` removes `memory_paths` from `system:init`. cwd stays the main
+  checkout (the slot is only claimed later in the run).
+
+What had to stay:
+- Built-in tools and the deferred MCP tool names: GitLab 83, atlassian-kb 32, gitnexus 16 (deferred, names only). In the
+  "before" run GitLab was still connecting at init, so its 83 tools are not in the 186: a real before was larger.
+- The two plugins KB's stages name (laravel-implementation-standards, laravel-code-review) and the
+  built-in cc-plugin-* (not switchable).
+- User skills in ~/.claude/skills and claude.ai's anthropic-skills (55 skills listed): they ride with user
+  settings, which runs need for permissions and hooks.
+- The KB repo's CLAUDE.md (gitnexus instructions the run follows).
+- Conveyor's own MCP server is left out: the run skill never calls a conveyor_* tool (it writes the
+  journal with node scripts). Subagents inherit the run's servers; none of the six engine agents lists
+  an MCP tool (classify: Read; planner: Read/Grep/Glob/Bash), so gitnexus is there for the orchestrator.

@@ -57,6 +57,7 @@ function withDefaults(c, repo) {
   out.stages.test = { infra_signatures: [], ...(out.stages.test || {}) };
 
   out.scheduler = { enabled: false, label: 'scheduled', status: 'To Do', interval_min: 15, max_parallel: 3, ...(out.scheduler || {}) };
+  out.run = { mcp_servers: null, plugins: [], ...(out.run || {}) };
   out.autonomy = { push: 'auto', pr: 'auto', ...(out.autonomy || {}) };
   out.notify = { desktop: true, tracker_comment: true, ...(out.notify || {}) };
   out.limits = { stop_file: '.conveyor/STOP', ...(out.limits || {}) };
@@ -82,6 +83,10 @@ function problems(c) {
   if (!APPROVALS.includes(c.stages.plan.approval)) p.push(`stages.plan.approval must be ${APPROVALS.join(', ')}, not "${c.stages.plan.approval}"`);
   const ttl = c.stages.plan.approval_ttl_hours;
   if (!(typeof ttl === 'number' && ttl >= 0)) p.push('stages.plan.approval_ttl_hours must be a number of hours (0 = a waiting plan keeps its slot forever)');
+  const rn = c.run || {};
+  const strList = v => Array.isArray(v) && v.every(x => typeof x === 'string' && x.trim());
+  if (rn.mcp_servers != null && !strList(rn.mcp_servers)) p.push('run.mcp_servers must be a list of MCP server names');
+  if (rn.plugins != null && !(Array.isArray(rn.plugins) && (!rn.plugins.length || strList(rn.plugins)))) p.push('run.plugins must be a list of plugin names');
   const sc = c.scheduler;
   if (sc && sc.enabled) {
     if (c.tracker.provider !== 'jira') p.push('scheduler.enabled needs tracker.provider: jira');

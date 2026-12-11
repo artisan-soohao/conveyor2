@@ -47,7 +47,12 @@ const slotsRoot = cfg.workspace && cfg.workspace.slots && cfg.workspace.slots.ro
 const addDirs = [runDir, slotsRoot].filter(Boolean);
 for (const d of addDirs) fs.mkdirSync(d, { recursive: true });
 
-const claudeArgs = ['--plugin-dir', run.engine];
+// Only the MCP servers and plugins the run needs, and no auto-memory (lean.js).
+let lean;
+try { lean = require('./lean').plan(cfg, { repo: run.repo, runDir }); }
+catch (e) { lean = { args: [], env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' }, files: [], notes: [`could not prepare the lean run (${e.message}); loading everything`] }; }
+
+const claudeArgs = ['--plugin-dir', run.engine, ...lean.args];
 for (const d of addDirs) claudeArgs.push('--add-dir', d);
 // stream-json so claude.log shows each action as it happens, not only the final
 // answer when the session ends.
@@ -65,6 +70,7 @@ const limitMin = (cfg.runner && cfg.runner.hard_timeout_minutes) || 120;
 
 const log = fs.openSync(path.join(runDir, 'claude.log'), 'a');
 fs.writeSync(log, `[launcher] ${new Date().toISOString()} starting: ${run.claude} (cwd ${run.repo})\n`);
+for (const n of lean.notes) fs.writeSync(log, `[launcher] ${n}\n`);
 // This launcher is detached and has no console. stderr goes to the log (an
 // inherited handle), so Claude gets a hidden console of its own and the MCP
 // servers it starts share it: no terminal window per server (hiddenConsole).
@@ -73,7 +79,7 @@ const child = spawn(cmd, args, hiddenConsole({
   // In print mode Claude Code stops background work (e.g. a subagent dispatched
   // in the background) 10 minutes after the last turn, which killed runs mid-
   // IMPLEMENT. Wait as long as the run may last; the hard timeout below still ends it.
-  env: { ...process.env, PATH: runPath, CONVEYOR2_RUN_DIR: runDir, MSYS_NO_PATHCONV: '1', CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: String(limitMin * 60000) },
+  env: { ...process.env, PATH: runPath, CONVEYOR2_RUN_DIR: runDir, MSYS_NO_PATHCONV: '1', CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: String(limitMin * 60000), ...lean.env },
 }));
 update({ claude_pid: child.pid });
 
@@ -111,6 +117,7 @@ function finish(code, err) {
   finished = true;
   clearTimeout(timer);
   clearInterval(heartbeat);
+  require('./lean').cleanup(lean.files);
   const j = readJson(path.join(runDir, 'journal.json'), {});
   let outcome = j.outcome || null;
   // Stopped by a usage/rate limit: interrupted, with the time it resets, so the

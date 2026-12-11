@@ -60,19 +60,9 @@ function buildJql(sc) {
   return `${parts.join(' AND ')} ORDER BY priority DESC, created ASC`;
 }
 
-/* An MCP server's definition, as Claude Code would resolve it for this repo:
- * local (~/.claude.json projects[repo]), then project (.mcp.json), then user
- * (~/.claude.json mcpServers). CLAUDE_CONFIG_DIR moves ~/.claude.json, as it does for claude. */
-function mcpServerConfig(name, repo) {
-  const cj = readJson(path.join(process.env.CLAUDE_CONFIG_DIR || os.homedir(), '.claude.json'), {}) || {};
-  const norm = p => path.resolve(p).replace(/\\/g, '/').toLowerCase();
-  if (repo) {
-    for (const [p, v] of Object.entries(cj.projects || {})) if (norm(p) === norm(repo) && v && v.mcpServers && v.mcpServers[name]) return v.mcpServers[name];
-    const mj = readJson(path.join(repo, '.mcp.json'), {}) || {};
-    if (mj.mcpServers && mj.mcpServers[name]) return mj.mcpServers[name];
-  }
-  return (cj.mcpServers && cj.mcpServers[name]) || null;
-}
+/* An MCP server's definition, as Claude Code would resolve it for this repo (local, project
+ * .mcp.json, user); CLAUDE_CONFIG_DIR moves ~/.claude.json. Lives in lean.js: runs use it too. */
+const { mcpServerConfig } = require('./lean');
 
 /* Ask Jira for candidate tickets (key + labels). With an MCP server named (scheduler.mcp_server),
  * the scheduler speaks MCP to it directly (jira-direct.js): no claude, no tokens. The `claude -p`

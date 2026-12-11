@@ -190,6 +190,18 @@ The run swaps the label `scheduled` to `conveyor-running`, then `conveyor-pr-ope
 
 **Set `mcp_server`** (here, or `tracker.mcp_server`; `mcp_server` in a group) to the name of the Atlassian MCP server for this Jira site, as `claude mcp list` shows it. Each poll then starts that server itself and calls its `searchJiraIssuesUsingJql` tool directly: no `claude` process and no model tokens, a few seconds per poll. If that server's login has expired (mcp-remote wants a browser sign-in), the poll fails at once with an error saying the login has to be renewed, and notifies on the first such failure; sign in again with `claude`, `/mcp`. Any other failure of the direct call falls back to a short `claude -p --model haiku` search that loads only that server (`--strict-mcp-config`). Without `mcp_server`, every poll is that `claude -p` search with every MCP server you have. The search log says which path each poll took. It must be a Claude Code server (`~/.claude.json`, or the repo's `.mcp.json`): Claude Desktop's own connectors are not visible to `claude -p`. On Windows the search, like every background run, runs under a hidden console, so it opens no terminal windows.
 
+### What a run loads
+
+Left alone, a run's `claude -p` loads every MCP server you have (every claude.ai connector too), every enabled plugin with its skills and agents, and your auto-memory for the repo, and pays for all of it on every turn. List the MCP servers runs need:
+
+```yaml
+run:
+  mcp_servers: [atlassian-kb, GitLab, gitnexus]   # names as claude mcp list shows them
+  # plugins: [some-plugin]                         # extra plugins to keep
+```
+
+A run then gets only those servers (an `--mcp-config` file with `--strict-mcp-config`, which also keeps claude.ai connectors out), and only the plugins it needs: the engine, the plugins of `stages.implement.skill`, `stages.review.skill` and preflight `skill:` services, and `run.plugins`; every other plugin is switched off with a `--settings` file of `enabledPlugins` overrides. Your user settings (permissions, hooks, env) still load. Both files are written to the run dir (mode 0600, they can hold tokens) and removed when the run ends. Conveyor's own MCP server is not needed inside a run. Auto-memory is off for every run, set or not. Unset, a run loads everything as before and `claude.log` and `conveyor_doctor` say so.
+
 A failed poll is not silent. Its error is kept in `~/.conveyor2/scheduler.json` (`last_error`, `last_error_at`, `error_streak`; cleared by the next good poll) and shown by `conveyor_status` and `conveyor_poll`. When two polls in a row fail you get one desktop notification (a `conveyor_poll` you ran notifies on its first failure). The search's own output is in `~/.conveyor2/scheduler-search.log`.
 
 ### No questions, no approvals

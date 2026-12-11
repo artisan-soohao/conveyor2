@@ -69,6 +69,13 @@ function doctor({ repo, runGuardrailSuite = true }) {
   } else if (cfg.scm.provider === 'gitlab') {
     warn('pr', 'merge requests are opened through your GitLab MCP; this check cannot see it', 'make sure a GitLab MCP with create_merge_request works in Claude Code (no glab needed)');
   }
+  // What a run loads (lean.js): only the listed MCP servers, or everything.
+  if (Array.isArray(cfg.run.mcp_servers)) {
+    const { mcpServerConfig } = require('./lean');
+    const missing = cfg.run.mcp_servers.filter(n => !mcpServerConfig(n, repo));
+    if (missing.length) warn('run', `run.mcp_servers names ${missing.join(', ')}, not found in ~/.claude.json or .mcp.json`, 'add the server (claude mcp add) or fix the name; runs go without it');
+    else ok('run', `runs load only MCP servers ${cfg.run.mcp_servers.join(', ') || '(none)'} and the plugins of the configured skills`);
+  } else warn('run', 'run.mcp_servers is not set: every run loads all your MCP servers, claude.ai connectors and plugins on every turn', 'set run.mcp_servers to the servers runs need, e.g. [atlassian-kb, GitLab]');
   if (cfg.tracker.provider === 'jira') warn('tracker', 'Jira is read through your own Jira MCP; this check cannot see it', 'make sure a Jira/Atlassian MCP works in Claude Code');
 
   // Slots.
