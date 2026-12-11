@@ -163,7 +163,9 @@
         "implement": {
           "type": "object",
           "additionalProperties": false,
-          "properties": { "skill": { "type": ["string", "null"], "description": "A skill holding your coding standards." } }
+          "properties": { "skill": { "type": ["string", "null"], "description": "A skill holding your coding standards." },
+            "batch_files": { "type": "integer", "minimum": 0, "default": 8,
+              "description": "A touch-set (test files aside) larger than this is implemented in groups of at most this many files, one fresh implementer agent per group, so no single agent's context grows with every file of a large ticket. 0 = never split." } }
         },
         "review": {
           "type": "object",

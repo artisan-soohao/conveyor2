@@ -77,6 +77,8 @@ console.log('\nagent models');
   const bad = config.withDefaults({ scm: { provider: 'github', base: 'main' }, stages: { test: { command: 'x' } }, agents: { models: { planner: 'gpt-4', writer: 'opus' } } }, repo);
   const p = config.problems(bad).join('\n');
   check(/agents\.models\.planner must be one of haiku, sonnet, opus, fable/.test(p) && /agents\.models\.writer is not an engine agent/.test(p), 'an unknown model or agent is a config problem', p);
+  const bf = config.withDefaults({ scm: { provider: 'github', base: 'main' }, stages: { test: { command: 'x' }, implement: { batch_files: -1 } } }, repo);
+  check(config.problems(bf).some(x => /batch_files/.test(x)) && cfg.stages.implement.batch_files === undefined, 'a bad stages.implement.batch_files is a config problem; unset it stays out of the resolved config (no config-hash change)');
   const fm = fs.readFileSync(path.join(__dirname, '..', 'agents', 'conveyor-plan-reviewer.md'), 'utf8');
   check(/^model: sonnet$/m.test(fm), 'the plan reviewer\'s own frontmatter matches its default (sonnet)');
 }

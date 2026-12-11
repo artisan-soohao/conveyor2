@@ -12,7 +12,7 @@ echo 'a' > f.js && git add . && git commit -qm base && git checkout -qb agmo/kb-
 echo 'b' > f.js && git commit -qam one
 echo '{"goals":[{"id":"G1","claim":"x is rejected","proof":{"type":"test","detail":"test_x"}}]}' > goals.json
 export CONVEYOR_REVIEW_CLAUDE="$FAKE" CONVEYOR_REVIEW_TEST_CMD="node --test" CONVEYOR_REVIEW_TEST_CWD="."
-run() { FAKE_CLAUDE_SCRIPT="$T/$1.json" node "$ENGINE" run --repo . --base main --head HEAD --key agmo/kb-1 --ticket KB-1 --require-goals --state-dir "$T/st" >/dev/null 2>&1; echo $?; }
+run() { FAKE_CLAUDE_SCRIPT="$T/$1.json" node "$ENGINE" run --repo . --base main --head HEAD --key agmo/kb-1 --ticket KB-1 --require-goals --state-dir "$T/st" --json "$T/$1.review.json" >"$T/$1.out" 2>/dev/null; echo $?; }
 node "$ENGINE" goals --repo . --ticket KB-1 --file goals.json --state-dir "$T/st" 2>/dev/null
 
 PASSING='[{"command":"node --test --test-name-pattern=test_x","output":"# pass 1\n# fail 0"}]'
@@ -31,6 +31,8 @@ check "$(run r2)" 1 "rejected proof blocks"
 check "$(node "$ENGINE" status --repo . --key agmo/kb-1 --state-dir "$T/st" | status_of G1)" unproven "G1 reopened by auditor"
 check "$(calls auditor r2)" 1 "auditor called on fresh proof"
 check "$(calls reviewer r2)" 0 "fix round is not code-reviewed"
+check "$(sed -n 2p "$T/r2.out" | grep -c '^G1 GOAL unproven .*needs test: test_x')" 1 "stdout: report path, then one short line per blocker"
+check "$(node "$ENGINE" show --json "$T/r2.review.json" --id G1 --repo . --state-dir "$T/st" | node -e 'console.log(JSON.parse(require("fs").readFileSync(0,"utf8")).id)')" G1 "show prints one item in full"
 
 # 3. Fix round: proof ran, passed, auditor accepts -> PASS + tree pass cache.
 echo 'd' > f.js && git commit -qam three

@@ -278,7 +278,9 @@ function recordTest(input) {
     const out = (typeof res === 'string' ? res : [res && res.stdout, res && res.stderr].filter(Boolean).join('\n') || JSON.stringify(res || {}))
       .replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
     const failed = /FAILURES!|ERRORS!|Tests:\s.*\b[1-9]\d*\s+failed\b|^#?\s*fail [1-9]|^not ok |^\s*FAIL\s|\b[1-9]\d* (failed|failing)\b|No tests (executed|found)/im.test(out)
-      || (res && res.interrupted === true);
+      || (res && res.interrupted === true)
+      // The run skill sends long suite output to a file and echoes the exit code ("exit=N"): a non-zero one is a failure.
+      || /^exit=[1-9]\d*\s*$/m.test(out);
     const jp = path.join(d, 'journal.json');
     const j = readJson(jp, {});
     j.test_runs = j.test_runs || [];

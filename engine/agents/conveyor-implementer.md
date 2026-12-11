@@ -31,6 +31,21 @@ unexpected file in the diff is exactly what a reviewer needs pointed out.
 **Do not run git.** No `add`, no `commit`, no `push`, no branch operations. The
 orchestrator owns the index. You write files; that is all.
 
+## Reading the code (every token you read stays in your context)
+
+Each file you read is re-sent on every later turn of this agent, so read narrowly:
+
+- **Find first, then read.** Grep with `files_with_matches`, then `content` with a
+  few lines of context, then Read with `offset`/`limit` around what you need.
+  Read a whole file only when it is short (under ~300 lines) or is itself the
+  subject of the change.
+- **Don't re-read.** Never Read a file again to check an Edit: Edit fails loudly
+  when its text is not there. Re-read only a part that changed since you read it.
+- **Keep command output short.** Send long output (a test run, a build, a log)
+  to a file and look at its end or grep it: `<cmd> > /tmp/out.txt 2>&1; echo "exit=$?"; tail -n 40 /tmp/out.txt`.
+  Run the narrowest test that answers your question (one file, one filter),
+  never the whole suite.
+
 ## Decide, don't ask
 
 Nobody will answer a question. When the plan and the code disagree, the ticket's

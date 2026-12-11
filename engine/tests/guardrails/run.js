@@ -201,9 +201,12 @@ else { fail++; failures.push('attestation'); console.log('  FAIL    attestation 
 invoke('record-test', { tool_name: 'Bash', tool_input: { command: 'cd core && php artisan test' }, tool_response: { stdout: 'Tests:  \u001b[32;1m3 passed\u001b[0m', stderr: '' } });
 invoke('record-test', { tool_name: 'Bash', tool_input: { command: 'npx vitest run' }, tool_response: { stdout: 'Tests  1 failed | 4 passed', stderr: '' } });
 invoke('record-test', { tool_name: 'Bash', tool_input: { command: 'ls -la' }, tool_response: { stdout: 'x', stderr: '' } });
+// The run skill's suite form: output to a file, the exit code echoed, the tail shown.
+invoke('record-test', { tool_name: 'Bash', tool_input: { command: 'cd core && php artisan test > "$R/suite.out" 2>&1; echo "exit=$?"; tail -n 60 "$R/suite.out"' }, tool_response: { stdout: 'exit=2\n  ...last lines without a summary', stderr: '' } });
+invoke('record-test', { tool_name: 'Bash', tool_input: { command: 'cd core && php artisan test > "$R/suite.out" 2>&1; echo "exit=$?"; tail -n 60 "$R/suite.out"' }, tool_response: { stdout: 'exit=0\nTests:  12 passed', stderr: '' } });
 j = JSON.parse(fs.readFileSync(path.join(runDir, 'journal.json'), 'utf8'));
 const runs = j.test_runs || [];
-if (runs.length === 2 && runs[0].exit_zero === true && runs[1].exit_zero === false) { pass++; console.log('  written test runs recorded: coloured pass = green, vitest failure = red, ls ignored'); }
+if (runs.length === 4 && runs[0].exit_zero === true && runs[1].exit_zero === false && runs[2].exit_zero === false && runs[3].exit_zero === true) { pass++; console.log('  written test runs recorded: coloured pass = green, vitest failure = red, ls ignored, echoed exit=2 red, exit=0 green'); }
 else { fail++; failures.push('record-test'); console.log('  FAIL    record-test: ' + JSON.stringify(runs.map(r => [r.command, r.exit_zero]))); }
 
 fs.rmSync(tmp, { recursive: true, force: true });

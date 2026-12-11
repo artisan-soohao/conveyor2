@@ -517,3 +517,37 @@ pushed. A stop that depends on the model reading a line of the skill is not a st
   `interrupted` and not a new status: every resume path already treats
   interrupted as "continue from the last checkpoint", and the reason `stopped`
   plus the summary say why.
+
+## Smaller contexts: implementer groups, narrow reads, short outputs (2026-12-12)
+
+Token review item 4: on KB-418 one implementer read and edited ~34 files, its
+context grew 33k -> 200k over 60 turns (7.06M cache-read, $2.33 of $3.28). Item 5:
+the run session read whole review reports and test output into its own context.
+
+- ✅ **Implementer groups** (`engine/skills/run/lib/batches.js`). Over
+  `stages.implement.batch_files` (default 8) source files, the run calls a new
+  implementer per group, each seeing the plan file, its own files and a
+  `diff --stat` + one line per earlier group. Groups come from the planner's
+  `group` numbers or, failing that, layer (migrations, models, services,
+  controllers, views/assets) and folder. Each group is its own commit
+  (`implement group N/M`); `batches.js` marks groups committed since the PLAN
+  checkpoint done, so a resume continues at the next group. Small tickets are
+  unchanged: one implementer. Not split: the test author (it needs the whole
+  change) and review fixes (already one finding at a time). The cost: later groups
+  re-read the few shared files they depend on; the review loop catches a group
+  that doesn't fit the others. `batch_files` is not written into the resolved
+  config when unset, so existing checkpoints' config hash does not change.
+  Works with Claude Desktop / a subscription: it is only more Agent calls inside
+  the run, not the API's Message Batches.
+- ✅ **Narrow reads in every agent prompt** (implementer, test author, planner,
+  plan reviewer, review engine): Grep before Read, read ranges, never re-read to
+  check an Edit, send long command output to a file and tail it, run the narrowest
+  test. These are the same rules the user's global CLAUDE.md gives interactive
+  sessions, which Conveyor's agents never saw.
+- ✅ **Short outputs to the run session.** The suite goes to `suite.out` with only
+  `exit=N` and the last 60 lines shown (classify-red reads the file; the
+  record-test hook counts a non-zero `exit=` as red). `engine.js run` prints one
+  line per blocker after the report path, and `engine.js show --json ... --id`
+  gives one item in full; the skill says never to cat the report or review JSON.
+  `pr-sections.js --review` renders "What was proven" (ledger table and
+  least_confident) for the PR body, so the report is not read for that either.

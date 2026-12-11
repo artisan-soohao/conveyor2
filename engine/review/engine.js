@@ -30,6 +30,7 @@
  *   node engine.js status --repo <dir> --key <branch>
  *   node engine.js waive --repo <dir> --key <branch> --id F3 --reason "..."   (humans only)
  *   node engine.js pass-cached --repo <dir> --head <ref>    exit 0 if this tree already passed
+ *   node engine.js show --json <review-rN.json> [--id F3]   one item in full (or the blockers' ids)
  *
  * Exit: 0 PASS, 1 BLOCK, 2 ERROR (no verdict / timeout / infra).
  *
@@ -390,7 +391,17 @@ function cmdRun() {
     least_confident: review.least_confident, test_quality: review.test_quality, code_review: codeReview, audit_notes: auditNotes, env_problems: envProblems,
     goals_present: !noGoals, report: reportPath });
   log(`${pass ? 'PASS' : 'BLOCK'} — round ${R}, ${blockers.length} unproven gating item(s). Report: ${reportPath}`);
-  process.stdout.write(reportPath + '\n');
+  // stdout: the report path, then one short line per blocker. The caller acts on these lines and looks
+  // up one item in full with `engine.js show --json <file> --id <ID>`, instead of reading the whole report.
+  const cut = (t, n) => { const x = String(t || '').replace(/\s+/g, ' ').trim(); return x.length > n ? x.slice(0, n - 1) + '…' : x; };
+  const lines = [reportPath];
+  if (!pass) {
+    if (envProblems && envProblems.length) lines.push(`env_problems: ${cut(envProblems.join('; '), 300)}`);
+    if (args['require-goals'] && noGoals) lines.push('no goals: run engine.js goals first');
+    for (const i of blockers) lines.push(`${i.id} ${i.kind === 'goal' ? 'GOAL' : i.severity} ${i.status}${i.file ? ` ${i.file}${i.line ? ':' + i.line : ''}` : ''} — ${cut(i.claim, 160)}` +
+      `${i.proof ? ` | needs ${i.proof.type}: ${cut(i.proof.detail, 140)}` : ''}${i.evidence ? ` | evidence: ${cut(i.evidence, 180)}` : ''}`);
+  }
+  process.stdout.write(lines.join('\n') + '\n');
   process.exit(pass ? 0 : 1);
 }
 
@@ -438,5 +449,15 @@ function cmdPassCached() {
   process.exit(fs.existsSync(treePass(tree)) ? 0 : 1);
 }
 
-({ run: cmdRun, goals: cmdGoals, status: cmdStatus, waive: cmdWaive, 'pass-cached': cmdPassCached }[cmd]
-  || (() => die('usage: engine.js run|goals|status|waive|pass-cached ...')))();
+/* One item of a round's JSON in full (show --json review-rN.json --id F3), or the blockers' ids with no --id. */
+function cmdShow() {
+  const file = args.json && path.resolve(String(args.json));
+  let r; try { r = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { die(`cannot read --json ${file}: ${e.message}`); }
+  if (!args.id || args.id === true) { process.stdout.write(JSON.stringify({ verdict: r.verdict, round: r.round, blockers: (r.blockers || []).map(b => b.id) }) + '\n'); return; }
+  const it = (r.items || []).find(i => i.id === args.id) || (r.blockers || []).find(i => i.id === args.id);
+  if (!it) die(`no item ${args.id} in ${file}`);
+  process.stdout.write(JSON.stringify(it, null, 2) + '\n');
+}
+
+({ run: cmdRun, goals: cmdGoals, status: cmdStatus, waive: cmdWaive, 'pass-cached': cmdPassCached, show: cmdShow }[cmd]
+  || (() => die('usage: engine.js run|goals|status|waive|pass-cached|show ...')))();

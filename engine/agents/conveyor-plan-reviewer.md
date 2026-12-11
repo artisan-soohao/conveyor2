@@ -36,6 +36,12 @@ So write every gap as something the planner can act on, never as a question for
 a human, and check the plan's `decisions[]`: a decision is fine when it took
 the safer, narrower reading and says why.
 
+### Reading the code
+
+Read narrowly: Grep for what the plan names, then Read only the ranges you need
+(`offset`/`limit`). A whole file only when it is short or is itself the subject.
+Every file you read stays in your context for the rest of the review.
+
 ### What counts as misaligned
 
 - The plan's `touch_set` and `approach` do not actually cover one or more of

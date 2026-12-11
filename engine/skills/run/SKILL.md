@@ -328,17 +328,42 @@ is proceeding; never ask for confirmation.
 
 First: `node "$E/skills/run/lib/journal.js" set stage IMPLEMENT` (conveyor_status shows it).
 
-Invoke `conveyor-implementer` with the plan, the task, and
-`stages.implement.skill` if set. It cannot touch tests. Append its
-`decisions[]` to `decisions.json`. On `needs_env` or `blocked` (a missing
-secret, a broken tool: never a judgment call): if it changed nothing, outcome
-`blocked` with its reason and exit; if code exists, go to step 10 (needs help).
-On `escalate` (the work is materially larger than planned), re-plan once in
-the same narrower spirit (rewrite `plan.json` and `journal.js checkpoint PLAN`
-again) and implement that; do not stop.
+Split the work first:
 
-When the implementer is done: `git add -A && git commit -m "conveyor: <KEY> implement"`
-in the slot, then `journal.js checkpoint IMPLEMENT '{"commit": "<sha>"}'`.
+```bash
+node "$E/skills/run/lib/batches.js"
+```
+
+It reads `plan.json` and prints `groups` (each `{ group, of, files, done }`), `next`
+and `commit_message_for_next`. A touch-set of up to `stages.implement.batch_files`
+source files (default 8) is one group; a larger one is several, in dependency
+order. Every implementer call gets the task, `stages.implement.skill` if set, and
+the plan **as the file path** `$CONVEYOR2_RUN_DIR/plan.json` (it reads what it
+needs), never the plan pasted in.
+
+- **One group** (`batched: false`): invoke `conveyor-implementer` once for the
+  whole plan, then `git add -A && git commit -m "conveyor: <KEY> implement"`.
+- **Several groups** (`batched: true`): for each group with `done: false`, in
+  order, invoke a **new** `conveyor-implementer` with: its group's files ("your
+  files"), and a short "already done" note: `git -C "$SLOT" diff --stat <the PLAN
+  checkpoint's head>..HEAD` and, for each earlier group, one line with its
+  `files_changed` and `notes_for_reviewer`. Tell it the other groups' files belong
+  to other agents: it edits one only if its own files cannot work without it,
+  and reports that in `left_touch_set`. After it, commit the group with
+  `commit_message_for_next` (`conveyor: <KEY> implement group N/M`) and run
+  `batches.js` again for the next one. Never hand one agent two groups.
+  A resumed run does the same: groups already committed show `done: true`.
+
+For every implementer call: it cannot touch tests. Append its `decisions[]` to
+`decisions.json` and keep its `notes_for_reviewer` for the PR body. On `needs_env`
+or `blocked` (a missing secret, a broken tool: never a judgment call): if no
+code exists yet, outcome `blocked` with its reason and exit; if code exists, go
+to step 10 (needs help). On `escalate` (the work is materially larger than
+planned), re-plan once in the same narrower spirit (rewrite `plan.json` and
+`journal.js checkpoint PLAN` again), run `batches.js` again and implement that;
+do not stop.
+
+When every group is done: `journal.js checkpoint IMPLEMENT '{"commit": "<HEAD sha>", "groups": <M>}'`.
 
 Then `journal.js set stage TESTS` and invoke `conveyor-test-author`. It can only
 touch tests. Append its decisions too. On `blocked` with code present, go to
@@ -390,8 +415,13 @@ Each round:
    already exists, so step 10 with the engine's error as the reason. The same
    for exit 1 with non-empty `env_problems`: don't spend budget on a broken
    environment.
-5. Exit 1 (blocked): for each item in `blockers`, hand it **with its `proof`
-   requirement and the verifier's `evidence`** to the agent that owns it:
+5. Exit 1 (blocked): the engine prints the report path, then one short line per
+   blocker (`<ID> <kind> <status> <file:line> — <claim> | needs <proof> | evidence: ...`).
+   Work from those lines. For one item in full: `node "$E/review/engine.js" show --json
+   "$CONVEYOR2_RUN_DIR/review-rN.json" --id <ID>`. Never `cat` the report or the review
+   JSON whole: it stays in this session's context for every later turn.
+   For each blocker, hand it **with its `proof` requirement and the verifier's
+   `evidence`** to the agent that owns it:
    - a finding on a source path, or a goal whose test ran and failed → `conveyor-implementer`
    - a finding on a test path, or a goal whose test is missing, never ran, or
      doesn't assert the scenario → `conveyor-test-author`
@@ -405,12 +435,22 @@ Never run `engine.js waive`: waiving is a human decision.
 
 First: `node "$E/skills/run/lib/journal.js" set stage SUITE` (conveyor_status shows it).
 
-Run `stages.test.command` from `stages.test.cwd` **directly with the Bash tool,
-unwrapped**, so the record-test hook sees it. Capture output and exit code, then:
+Run `stages.test.command` from `stages.test.cwd` **directly with the Bash tool**
+(not inside a script, so the record-test hook sees it), with its output going to
+a file and only its end shown: a full suite's output would otherwise sit in this
+session's context for the rest of the run.
 
 ```bash
-printf '%s' "$OUTPUT" | node "$E/skills/run/lib/classify-red.js" --exit-code "$EXIT" --config "$CONVEYOR2_RUN_DIR/resolved-config.json"
+<stages.test.command> > "$CONVEYOR2_RUN_DIR/suite.out" 2>&1; echo "exit=$?"; tail -n 60 "$CONVEYOR2_RUN_DIR/suite.out"
 ```
+
+Then, with that exit code:
+
+```bash
+node "$E/skills/run/lib/classify-red.js" --exit-code "$EXIT" --config "$CONVEYOR2_RUN_DIR/resolved-config.json" < "$CONVEYOR2_RUN_DIR/suite.out"
+```
+
+To look at a failure, grep `suite.out`; never `cat` it whole.
 
 Compare with the hook's own record (`journal.js read` → last `test_runs` entry);
 a mismatch counts as red.
@@ -432,8 +472,9 @@ First: `node "$E/skills/run/lib/journal.js" set stage NEEDS_HELP` (conveyor_stat
 
 The work must not be lost. Do step 11 with `draft = true`, title prefixed
 `[needs help]`, and a body that leads with **what is unproven or failing**: the
-last ledger table (every item, status, evidence), the failing test output
-(redacted, capped), and `least_confident`. Outcome `needs_help` with the PR URL.
+What was proven section from `pr-sections.js --review` (every item, status,
+evidence, and `least_confident`) and the failing test output (redacted, capped:
+the end of `suite.out`, not all of it). Outcome `needs_help` with the PR URL.
 
 ## 11. Ship: squash, push, open the PR
 
@@ -461,12 +502,14 @@ First: `node "$E/skills/run/lib/journal.js" set stage SHIP` (conveyor_status sho
    changed and why (from the plan); then the **Impact** and **Decisions made**
    sections exactly as rendered by
    ```bash
-   node "$E/skills/run/lib/pr-sections.js" --plan "$CONVEYOR2_RUN_DIR/plan.json" --decisions "$CONVEYOR2_RUN_DIR/decisions.json"
+   node "$E/skills/run/lib/pr-sections.js" --plan "$CONVEYOR2_RUN_DIR/plan.json" --decisions "$CONVEYOR2_RUN_DIR/decisions.json" --review "$CONVEYOR2_RUN_DIR/review-rN.json"
    ```
-   (touch-set, affected flows, risk, how to verify; every question the run
-   decided, with its reasoning; for a resumed run too, the plan is
-   `plan.json`); what was proven and how (the ledger table);
-   `least_confident` and the plan reviewer's `scope_concerns`. No Claude or
+   (the last round's `review-rN.json`; touch-set, affected flows, risk, how to
+   verify; every question the run decided, with its reasoning; what was proven,
+   as the ledger table, and `least_confident`; for a resumed run too, the plan
+   is `plan.json`); then the plan reviewer's `scope_concerns`. Write the body to
+   the file and pass the file to the PR tool; don't paste the rendered sections
+   back through this session. No Claude or
    tool attribution footer.
 5. Never merge, never mark a draft ready, never enable auto-merge.
 6. For Jira (`notify.tracker_comment`), comment on the ticket: PR link,

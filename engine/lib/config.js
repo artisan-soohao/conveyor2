@@ -98,6 +98,8 @@ function problems(c) {
   const strList = v => Array.isArray(v) && v.every(x => typeof x === 'string' && x.trim());
   if (rn.mcp_servers != null && !strList(rn.mcp_servers)) p.push('run.mcp_servers must be a list of MCP server names');
   if (rn.plugins != null && !(Array.isArray(rn.plugins) && (!rn.plugins.length || strList(rn.plugins)))) p.push('run.plugins must be a list of plugin names');
+  const bf = c.stages.implement && c.stages.implement.batch_files;
+  if (bf != null && !(Number.isInteger(bf) && bf >= 0)) p.push('stages.implement.batch_files must be a whole number of files (0 = never split the implementer)');
   const models = (c.agents && c.agents.models) || {};
   for (const [k, v] of Object.entries(models)) {
     if (!(k in AGENT_MODELS)) p.push(`agents.models.${k} is not an engine agent (${Object.keys(AGENT_MODELS).join(', ')})`);

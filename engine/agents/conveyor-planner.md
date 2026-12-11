@@ -19,7 +19,7 @@ Emit ONLY this JSON:
 {
   "approach": "2-4 sentences: what changes, and why this way rather than the obvious alternative",
   "touch_set": [
-    { "path": "core/app/Services/CheckoutService.php", "why": "...", "kind": "modify" }
+    { "path": "core/app/Services/CheckoutService.php", "why": "...", "kind": "modify", "group": 1 }
   ],
   "migrations": [{ "table": "...", "change": "...", "reversible": true }],
   "new_dependencies": ["league/csv"],
@@ -37,6 +37,36 @@ Emit ONLY this JSON:
   "abstain": null
 }
 ```
+
+### Reading the code (every token you read stays in your context)
+
+Each file you read is re-sent on every later turn of this agent, so read narrowly:
+
+- **Find first, then read.** Grep with `files_with_matches`, then `content` with a
+  few lines of context, then Read with `offset`/`limit` around what you need.
+  Read a whole file only when it is short (under ~300 lines) or is itself the
+  subject of the change.
+- **Don't re-read.** Never Read a file again to check an Edit: Edit fails loudly
+  when its text is not there. Re-read only a part that changed since you read it.
+- **Keep command output short.** Send long output (a test run, a build, a log)
+  to a file and look at its end or grep it: `<cmd> > /tmp/out.txt 2>&1; echo "exit=$?"; tail -n 40 /tmp/out.txt`.
+  Run the narrowest test that answers your question (one file, one filter),
+  never the whole suite.
+
+### Groups in a large touch-set
+
+When the touch-set has more than 8 source files (test files aside), give each
+source file a `group` number. Each group is implemented by its own fresh agent,
+in group order, seeing only the plan and its own files. So:
+
+- at most 8 files per group, and files that only make sense changed together in
+  the same group (a component and the script that drives it);
+- lower numbers for what others build on (migrations, models, services before
+  controllers, before views and assets);
+- the `why` of each file says enough for an agent that never saw the other
+  groups (the names and signatures it relies on from earlier groups).
+
+Leave `group` out for smaller touch-sets: one agent does all of it.
 
 ### Impact
 

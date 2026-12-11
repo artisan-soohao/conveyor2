@@ -228,6 +228,10 @@ agents:
 
 Values are `haiku`, `sonnet`, `opus` or `fable`. Defaults: classify haiku (and only for tickets the rules in `classify.js` cannot read), planner opus, plan_reviewer sonnet, reviewer opus, implementer and test_author sonnet. A run passes them as the Agent tool's `model` (which overrides the agents' frontmatter); the reviewer's goes to the review engine as `CONVEYOR_REVIEW_MODEL`. Changing them does not make a stopped run plan again.
 
+### Large tickets: the implementer works in groups
+
+A plan whose touch-set has more than `stages.implement.batch_files` source files (default 8; 0 = never) is implemented in groups of at most that many, one fresh implementer agent per group, in dependency order (the planner numbers the groups; otherwise by layer and folder). Each group is committed as `conveyor: <KEY> implement group N/M`, so a stopped run continues at the next group. Why: one agent reading 34 files kept all of them in its context for 60 turns (KB-418: 200k context, $2.33 of a $3.28 run).
+
 ### No questions, no approvals
 
 A scheduled run never stops at a plan gate, even where `stages.plan.approval: gated` (that only applies to runs you start yourself). It still plans: the plan is posted to the Jira ticket as a record. Every open question the agents meet (ambiguous scope, ticket wording vs intent, a behaviour change, an unfinished sibling ticket) is decided by taking the safer, narrower reading, and written down. The MR description carries an **Impact** section (touch-set, affected flows, risk, how to verify) and a **Decisions made** section (each question, the decision, why), so the review happens on the MR. A run only stops short of a ready MR for a real failure: the environment or a tool is broken, a secret is missing, or the ticket states no goal at all. Why: [DECISIONS.md](DECISIONS.md#scheduled-runs-plan-as-a-record-decide-dont-ask-2026-12-11).
