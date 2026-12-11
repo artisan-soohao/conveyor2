@@ -193,8 +193,13 @@ node "$E/skills/run/lib/preflight.js" --config "$CONVEYOR2_RUN_DIR/resolved-conf
 If a failing service has `needsSkill`, invoke that skill once and re-run. Still
 failing: outcome `env_failed` naming the service. Exit.
 
-Stop check before every stage from here on: if `<project repo>/<limits.stop_file>`
-exists, record outcome `blocked` ("stopped by STOP file") and exit.
+**The STOP file is enforced by code** (`<project repo>/<limits.stop_file>`). While it
+exists, `journal.js set stage` refuses to enter the stage and `journal.js checkpoint`
+records the finished stage but refuses to go on: both exit **4** and print `stopped: true`.
+The guards deny pushes, PR/MR changes, Jira writes and new agents with a "STOP file
+present" message. On either: record nothing more (the stop is already the outcome)
+and end the session at once. The launcher ends the run after a short grace period
+anyway, keeps its slot, and `conveyor_resume` continues it once the file is deleted.
 
 ## 2. Get the task
 

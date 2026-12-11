@@ -48,6 +48,15 @@ function journal() { const d = runDir(); return d ? readJson(path.join(d, 'journ
 function config() { const d = runDir(); return d ? readJson(path.join(d, 'resolved-config.json'), null) : null; }
 function cmdOf(input) { const ti = input.tool_input || {}; return String(ti.command || ti.cmd || ''); }
 function git(args, cwd) { try { return execFileSync('git', args, { cwd: cwd || process.cwd(), encoding: 'utf8' }); } catch { return ''; } }
+/* The STOP file (engine/lib/stop.js): while it exists nothing leaves the machine and no new agent starts. */
+const stopLib = require(path.join(__dirname, '..', '..', 'lib', 'stop'));
+function stopped() { return stopLib.stopped(config()); }
+function denyStopped(what) {
+  const s = stopped();
+  if (s) deny(`STOP file present (${s.path}): ${what} is not permitted while it exists. The run is stopped: end the session now; it resumes from its last checkpoint once the file is deleted.`);
+}
+/* Tracker writes through MCP: Jira/Confluence tools that change something. */
+const TRACKER_WRITE = /(jira|confluence|atlassian).*(edit|transition|add|create|update|delete|worklog|link)|(edit|transition|add|create|update|delete)\w*(jira|confluence|issue|comment|worklog)/i;
 const esc = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const norm = p => path.resolve(p).replace(/\\/g, '/').toLowerCase();
 
@@ -127,6 +136,7 @@ function checkMcpWrite(input) {
   const isMerge = /(merge_merge_request|merge_pull_request|accept_merge_request|enable_auto_merge|set_auto_merge)/i.test(name);
   const isRemoteWrite = /(push_files|create_or_update_file|create_branch|delete_file|delete_branch)/i.test(name);
   const isPr = /(create_merge_request|create_pull_request)/i.test(name);
+  if (TRACKER_WRITE.test(name) || isPr || isRemoteWrite || isMerge) denyStopped(name);
   if (!isMerge && !isRemoteWrite && !isPr) allow();
 
   const j = journal(), c = config();
@@ -191,6 +201,12 @@ function checkBash(input) {
   const j = journal();
   if (!j || !c) deny('no run journal or resolved config inside a run. Failing closed.');
 
+  // STOP: no push, no PR/MR, no tracker change (the launcher's Jira helper, gh/glab api writes).
+  if (/\bgit\b[^|;&]*\bpush\b/.test(cmd)) denyStopped('git push');
+  if (/\b(gh\s+pr|glab\s+mr)\s+(create|merge|ready|edit|comment)\b/.test(cmd)) denyStopped('changing a PR/MR');
+  if (/\b(gh|glab)\s+api\b/.test(cmd) && /(-X|--method)\s*(POST|PUT|PATCH|DELETE)|\s-(f|F)\s|--field|--raw-field/i.test(cmd)) denyStopped('a gh/glab api write');
+  if (/(ticket-direct|jira-direct)\.js/.test(cmd)) denyStopped('changing the Jira ticket');
+  if (/\bcurl\b[^|;&]*(atlassian\.net|\/rest\/api\/)/i.test(cmd) && /-X\s*(POST|PUT|PATCH|DELETE)|--data|\s-d\s/i.test(cmd)) denyStopped('a Jira API write');
   if (/\bgit\s+clean\s+-[a-zA-Z]*[xX]/.test(cmd)) deny('git clean -x/-X deletes the slot\'s installed dependencies and .env. Never permitted.');
   if (/\bgit\s+worktree\s+(add|remove|move|prune)/.test(cmd)) deny('slots are managed by Conveyor\'s slot manager, not by hand.');
   if (/\bgit\s+branch\s+(-[a-zA-Z]*[dD]\b|--delete)/.test(cmd)) deny('deleting branches is never permitted in a run.');
@@ -287,6 +303,7 @@ switch (check) {
   case 'mcp-write':   checkMcpWrite(input); break;
   case 'write':       checkWrite(input); break;
   case 'attest':      attest(); break;
+  case 'agent':       denyStopped('starting an agent'); allow(); break;
   case 'record-test': recordTest(input); break;
   default:
     // An unknown check inside a run is a broken install: fail closed.

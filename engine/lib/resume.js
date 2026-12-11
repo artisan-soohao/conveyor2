@@ -53,7 +53,7 @@ const FIELDS = {
   GOALS: ['review'],
 };
 /* Never carried over: this run's own. */
-const OWN = ['outcome', 'stage', 'run_id', 'workspace', 'guardrails_verified', 'guardrails_verified_at', 'test_runs', 'ticket_fp', 'ticket_key',
+const OWN = ['outcome', 'stage', 'run_id', 'stopped', 'workspace', 'guardrails_verified', 'guardrails_verified_at', 'test_runs', 'ticket_fp', 'ticket_key',
   'resume', 'adopted_work', 'checkpoints', 'parked', 'parked_reason'];
 
 const readJson = (p, d) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return d; } };

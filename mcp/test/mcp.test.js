@@ -714,6 +714,47 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     fs.writeFileSync(cfgFile, goodCfg);
   }
 
+  console.log('\nthe STOP file is enforced by code');
+  {
+    Object.assign(process.env, env, { CONVEYOR2_STOP_GRACE_MS: '1500', CONVEYOR2_STOP_POLL_MS: '300' });
+    const runsm = require('../runs');
+    const stopPath = path.join(repo, '.conveyor', 'STOP');
+    const dirOf = id => path.join(HOME, 'runs', fs.readdirSync(path.join(HOME, 'runs')).filter(x => x !== 'tickets')[0], id);
+    const readJ = (id, f) => JSON.parse(fs.readFileSync(path.join(dirOf(id), f), 'utf8'));
+    const onRemote = b => { try { execFileSync('git', ['rev-parse', '--verify', '-q', b], { cwd: remote, encoding: 'utf8' }); return true; } catch { return false; } };
+
+    // STOP dropped mid-run (after PLAN): the next stage is refused, the run ends stopped, keeps its slot, pushes nothing.
+    const m1 = runsm.start({ repo, task: 'stopmid: export orders' });
+    const d1 = await waitDone(m1.id);
+    check(readJ(m1.id, 'fake-stop.json').set_stage_exit === 4, 'journal.js set stage refuses the next stage while STOP exists (exit 4)', JSON.stringify(readJ(m1.id, 'fake-stop.json')));
+    check(d1 && d1.state === 'interrupted' && d1.outcome.reason === 'stopped' && /STOP file/.test(d1.outcome.summary) && !d1.slot_released,
+      'the run ends interrupted / stopped and keeps its slot', JSON.stringify(d1 && d1.outcome));
+    check(readJ(m1.id, 'journal.json').stage !== 'IMPLEMENT' && Object.keys(readJ(m1.id, 'journal.json').checkpoints).join() === 'CLASSIFY,PLAN' && !onRemote(m1.branch),
+      'it never entered IMPLEMENT, kept its CLASSIFY and PLAN checkpoints, and pushed nothing', readJ(m1.id, 'journal.json').stage);
+    let r = await c.call('conveyor_resume', { run_id: m1.id });
+    check(r.isError && /STOP file is present/.test(r.text), 'conveyor_resume refuses while the STOP file is there', r.text);
+    r = await c.call('conveyor_start', { task: 'anything new' });
+    check(r.isError && /STOP file is present/.test(r.text), 'and so does conveyor_start', r.text);
+    check(runsm.autoResume({ now: Date.now() }).every(x => !x.resumed_as), 'nothing resumes by itself while it is there');
+
+    // Deleting STOP lets a resume continue from the last checkpoint to a PR.
+    fs.unlinkSync(stopPath);
+    r = await c.call('conveyor_resume', { run_id: m1.id });
+    const m2 = runId(r.text);
+    const d2 = await waitDone(m2);
+    check(!r.isError && d2 && d2.outcome.status === 'pr_opened' && readJ(m2, 'fake-resume.json').resume_at === 'IMPLEMENT',
+      'with STOP deleted, conveyor_resume continues at IMPLEMENT (no re-plan) to a PR', JSON.stringify({ text: r.text, out: d2 && d2.outcome }));
+
+    // A run that ignores the refusal is ended by the launcher before it can push.
+    const m3 = runsm.start({ repo, task: 'stopignore: export invoices' });
+    const d3 = await waitDone(m3.id);
+    check(d3 && d3.state === 'interrupted' && d3.outcome.reason === 'stopped' && /ended it after the grace period/.test(d3.outcome.summary),
+      'a run that ignores STOP is ended by the launcher after the grace period, recorded stopped', JSON.stringify(d3 && d3.outcome));
+    check(!onRemote(m3.branch) && !d3.slot_released, 'it pushed nothing and keeps its slot (resumable)', m3.branch);
+    fs.unlinkSync(stopPath);
+    delete process.env.CONVEYOR2_STOP_GRACE_MS; delete process.env.CONVEYOR2_STOP_POLL_MS;
+  }
+
   console.log('\nlauncher died without reporting');
   {
     process.env.CONVEYOR2_HOME = HOME;

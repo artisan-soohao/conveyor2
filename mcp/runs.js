@@ -16,6 +16,7 @@ const { spawn } = require('child_process');
 const { home, readJson, writeJson, slug, fill, which, IS_WIN, withLock } = require('../engine/lib/common');
 const config = require('../engine/lib/config');
 const resumeLib = require('../engine/lib/resume');
+const stopLib = require('../engine/lib/stop');
 
 const ENGINE = path.join(__dirname, '..', 'engine');
 const LAUNCHER = path.join(__dirname, 'launcher.js');
@@ -280,6 +281,8 @@ function startLocked({ repo, task, resumeOf, scheduled, fresh, reason, auto }) {
   // Scheduled runs are unattended: the plan is prepared and posted as a record,
   // never as a question, and the run goes straight on to the PR.
   if (scheduled) cfg.stages.plan.approval = 'auto';
+  const stopNow = stopLib.stopped(cfg);
+  if (stopNow) throw new Error(`a STOP file is present (${stopNow.path}): runs in this project are stopped. Delete it to start or resume runs again.`);
   const problems = config.problems(cfg);
   if (problems.length) throw new Error(`the project's .conveyor/config.yml has problems:\n- ${problems.join('\n- ')}`);
   const claude = claudeBin();
@@ -395,6 +398,8 @@ function autoResume({ now = Date.now(), repoPaths = null, startFn = start } = {}
     if (r.state !== 'interrupted') continue;
     const o = r.outcome || {};
     const task = readJson(path.join(r.dir, 'task.json'), {}) || {};
+    // Stopped by the STOP file: nothing resumes while it is there.
+    if (o.reason === 'stopped' && stopLib.stopped(readJson(path.join(r.dir, 'resolved-config.json'), null))) { out.push({ id: r.id, key: r.key, waiting_for: 'the STOP file to be deleted' }); continue; }
     let reason = null;
     if (o.retry_after) {
       if (now < Date.parse(o.retry_after)) { out.push({ id: r.id, key: r.key, waiting_until: o.retry_after }); continue; }

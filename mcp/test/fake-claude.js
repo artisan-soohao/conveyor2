@@ -9,6 +9,10 @@
  *   gate     claim a slot, record waiting_plan_approval
  *   halfway  claim, checkpoint CLASSIFY + PLAN, leave work uncommitted, exit 1 with no outcome
  *   limit    claim, checkpoint CLASSIFY + PLAN + IMPLEMENT, then stop on a usage limit (FAKE_LIMIT_TEXT)
+ *   stopmid  claim, checkpoint CLASSIFY + PLAN, then a human drops the STOP file: the next
+ *            journal.js set stage refuses (exit 4) and the fake ends like the skill says
+ *   stopignore  like stopmid, but ignores the refusal and tries to carry on to a push after
+ *            a while: the launcher must end it first
  *   (resume) a resumed run claims the same slot, runs journal.js resume (kept in
  *            fake-resume.json), checkpoints what is left, pushes, records pr_opened
  * The mode of a ticket-key task comes from $CONVEYOR2_HOME/fake-modes.json { "KB-1": "halfway" }.
@@ -44,7 +48,7 @@ const g = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8' }).tr
 let modes = {};
 try { modes = JSON.parse(fs.readFileSync(path.join(process.env.CONVEYOR2_HOME, 'fake-modes.json'), 'utf8')); } catch { }
 const t = task.text || '';
-const mode = task.resume ? 'resume' : modes[task.key] || (/crash/.test(t) ? 'crash' : /halfway/.test(t) ? 'halfway' : /limit/.test(t) ? 'limit' : /gate/.test(t) ? 'gate' : 'pr');
+const mode = task.resume ? 'resume' : modes[task.key] || (/stopignore/.test(t) ? 'stopignore' : /stopmid/.test(t) ? 'stopmid' : null) || (/crash/.test(t) ? 'crash' : /halfway/.test(t) ? 'halfway' : /limit/.test(t) ? 'limit' : /gate/.test(t) ? 'gate' : 'pr');
 const J = (...a) => execFileSync(process.execPath, [path.join(ENGINE, 'skills', 'run', 'lib', 'journal.js'), ...a], { encoding: 'utf8' });
 const claim = JSON.parse(execFileSync(process.execPath, [path.join(ENGINE, 'lib', 'slots.js'), 'claim', '--repo', cfg.project.repo,
   '--task', task.key, '--branch', task.branch, '--run-dir', runDir], { encoding: 'utf8' }));
@@ -80,6 +84,20 @@ if ((task.scheduled || mode !== 'pr') && !done('PLAN')) {
   J('checkpoint', 'PLAN', '{"aligned":true}');
 }
 
+if (mode === 'stopmid' || mode === 'stopignore') {
+  fs.writeFileSync(path.join(cfg.project.repo, cfg.limits.stop_file), 'stop\n');
+  let code = 0;
+  try { J('set', 'stage', 'IMPLEMENT'); } catch (e) { code = e.status; }
+  fs.writeFileSync(path.join(runDir, 'fake-stop.json'), JSON.stringify({ set_stage_exit: code }));
+  if (mode === 'stopmid') process.exit(0);
+  // Ignores it: writes code, waits, then pushes. The launcher must have ended it by then.
+  fs.writeFileSync(path.join(claim.path, `${task.key}.txt`), 'ignored the stop\n');
+  const until = Date.now() + 15000; while (Date.now() < until) { }
+  g(['add', '-A'], claim.path); g(['-c', 'user.email=c@c', '-c', 'user.name=conveyor', 'commit', '-qm', 'late'], claim.path);
+  g(['push', '-q', '-u', cfg.scm.remote, task.branch], claim.path);
+  save({ ...j(), outcome: { status: 'pr_opened', summary: 'should never get here', pr_url: 'https://example.test/pr/late' } });
+  process.exit(0);
+}
 if (mode === 'gate') {
   save({ ...j(), stage: 'PLAN_GATE', outcome: { status: 'waiting_plan_approval', summary: 'plan posted', pr_url: null } });
   process.exit(0);

@@ -68,6 +68,7 @@ function fail(msg) {
 }
 
 const resume = require('../../../lib/resume');
+const stop = require('../../../lib/stop');
 const runDir = process.env.CONVEYOR2_RUN_DIR;
 if (!runDir) fail('CONVEYOR2_RUN_DIR is not set');
 
@@ -125,6 +126,23 @@ function durableTicketPath(ticketKey, cfg) {
   return path.join(runsRoot, 'tickets', ticketKey, 'journal.json');
 }
 
+/*
+ * The STOP file is enforced here, not left to the skill: a run may not enter
+ * another stage while it exists. The stop is written as the run's outcome and
+ * the command exits 4, which the skill treats as "exit now".
+ */
+const EXIT_STOPPED = 4;
+function stoppedNow() { return stop.stopped(readJson(path.join(runDir, 'resolved-config.json'), null)); }
+function haltForStop(s, stage, extra = {}) {
+  const j = readEphemeral();
+  if (!(j.outcome && j.outcome.reason === 'stopped')) j.outcome = stop.outcome(s, { runId: path.basename(runDir), stage });
+  j.stopped = { at: new Date().toISOString(), stop_file: s.path, before: stage || null };
+  writeEphemeral(j);
+  process.stdout.write(JSON.stringify({ ok: false, stopped: true, stop_file: s.path, ...extra,
+    message: `STOP file present (${s.path}): the run is stopped. Record nothing else and end the session now.` }, null, 2) + '\n');
+  process.exit(EXIT_STOPPED);
+}
+
 const cmd = process.argv[2];
 
 switch (cmd) {
@@ -155,6 +173,7 @@ switch (cmd) {
     if (!dotted || rawVal === undefined) fail('usage: journal.js set <dotted.path> <value>');
     let value;
     try { value = JSON.parse(rawVal); } catch (e) { value = rawVal; }
+    if (dotted === 'stage') { const s = stoppedNow(); if (s) haltForStop(s, String(value)); }
     const j = readEphemeral();
     setPath(j, dotted, value);
     writeEphemeral(j);
@@ -250,6 +269,8 @@ switch (cmd) {
     // Also the durable per-ticket copy (checkpoint-out), when the ticket is known.
     const key = j.ticket_key || (readJson(path.join(runDir, 'task.json'), {}) || {}).key;
     if (key) { j.ticket_key = key; writeJson(durableTicketPath(key, cfg), j); writeEphemeral(j); }
+    // The finished stage is recorded either way, so a resume continues from it; but no further.
+    { const s = stoppedNow(); if (s) haltForStop(s, null, { checkpointed: stage }); }
     process.stdout.write(JSON.stringify({ ok: true, stage, checkpoint: j.checkpoints[stage] }, null, 2) + '\n');
     break;
   }

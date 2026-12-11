@@ -22,6 +22,7 @@ const { readJson, writeJson, which, IS_WIN, hiddenConsole } = require('../engine
 const slots = require('../engine/lib/slots');
 const notify = require('./notify');
 const { createFormatter } = require('./stream-log');
+const stopLib = require('../engine/lib/stop');
 
 const runDir = path.resolve(process.argv[2] || '');
 const runFile = path.join(runDir, 'run.json');
@@ -84,6 +85,18 @@ const ticketDirect = (step, status) => {
   const pf = spawnSync(process.execPath, [path.join(__dirname, 'ticket-direct.js'), runDir, step, ...(status ? [status] : [])], hiddenConsole({ encoding: 'utf8', timeout: 180000 }));
   try { return JSON.parse(String(pf.stdout || '').trim().split('\n').pop()); } catch { return { ok: false, reason: (pf.error && pf.error.message) || 'no answer' }; }
 };
+// A STOP file already there: start nothing, touch nothing (not even the ticket's labels).
+{
+  const s0 = stopLib.stopped(cfg);
+  if (s0) {
+    const outcome = stopLib.outcome(s0, { runId: run.id, note: 'it was there before the run started' });
+    fs.writeSync(log, `[launcher] ${outcome.summary}\n`);
+    require('./lean').cleanup(lean.files);
+    clearInterval(heartbeat);
+    update({ state: 'interrupted', finished_at: new Date().toISOString(), outcome, slot: null, slot_released: false });
+    process.exit(0);
+  }
+}
 {
   const r = ticketDirect('start');
   if (r.ok) fs.writeSync(log, `[launcher] ticket read directly from ${r.server} into ticket.txt (${r.chars} chars)${r.picked_up === true ? '; labelled conveyor-running' : r.picked_up === false ? `; could not label it conveyor-running (${r.label_error}), the run does it` : ''}\n`);
@@ -108,6 +121,26 @@ let recent = [];
 const fmt = createFormatter(s => fs.writeSync(log, s), s => { fs.writeSync(raw, s); recent.push(s); if (recent.length > 40) recent = recent.slice(-40); });
 child.stdout.setEncoding('utf8');
 child.stdout.on('data', d => fmt.feed(d));
+
+// The STOP file, enforced: once it appears the run gets a short grace period to
+// end itself (journal.js already refuses the next stage, the guards refuse push,
+// PR, Jira writes and new agents), then the launcher stops it. Either way the
+// outcome is interrupted / stopped, the slot is kept and Jira is left alone.
+const STOP_GRACE_MS = Number(process.env.CONVEYOR2_STOP_GRACE_MS) || 60000;
+let stopSeen = null, stopKilled = false;
+const stopWatch = setInterval(() => {
+  const s = stopLib.stopped(cfg);
+  if (!s || stopSeen) return;
+  stopSeen = { ...s, seen_at: new Date().toISOString() };
+  fs.writeSync(log, `\n[launcher] STOP file present (${s.path}); the run gets ${Math.round(STOP_GRACE_MS / 1000)}s to end, then it is stopped\n`);
+  setTimeout(() => {
+    if (finished) return;
+    stopKilled = true;
+    fs.writeSync(log, '\n[launcher] stopping the run (STOP file)\n');
+    if (IS_WIN) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], hiddenConsole({}));
+    else try { child.kill('SIGTERM'); } catch { }
+  }, STOP_GRACE_MS).unref();
+}, Number(process.env.CONVEYOR2_STOP_POLL_MS) || 3000);
 
 let timedOut = false;
 const timer = setTimeout(() => {
@@ -135,6 +168,7 @@ function finish(code, err) {
   finished = true;
   clearTimeout(timer);
   clearInterval(heartbeat);
+  clearInterval(stopWatch);
   require('./lean').cleanup(lean.files);
   const j = readJson(path.join(runDir, 'journal.json'), {});
   let outcome = j.outcome || null;
@@ -147,6 +181,14 @@ function finish(code, err) {
       summary: `stopped by the usage limit (${limit.message}); resumes by itself after ${limit.retry_after}${limit.guessed ? ' (reset time not read; retrying in an hour)' : ''} while Conveyor's MCP server is running`,
       pr_url: null,
     };
+  }
+  // Stopped by the STOP file: whatever the run said, it is interrupted / stopped (keeps its slot, resumable),
+  // unless it had already opened its PR before the file appeared.
+  const stopNow = stopSeen || stopLib.stopped(cfg);
+  if (stopNow && !(outcome && outcome.status === 'pr_opened')) {
+    const note = [stopKilled ? 'the launcher ended it after the grace period' : null,
+      outcome && outcome.reason !== 'stopped' ? `the run had recorded ${outcome.status}${outcome.summary ? `: ${String(outcome.summary).slice(0, 200)}` : ''}` : null].filter(Boolean).join('; ');
+    outcome = stopLib.outcome(stopNow, { runId: run.id, stage: j.stopped && j.stopped.before, note: note || null });
   }
   if (!outcome) {
     outcome = {
@@ -177,7 +219,7 @@ function finish(code, err) {
   // Labels and status after the outcome (scheduled labels, pr_open transition), when the launcher
   // handles Jira; done before the run reads as finished, so nobody sees a finished run with stale labels.
   let trackerNote = null;
-  if ((readJson(path.join(runDir, 'tracker.json'), {}) || {}).direct) {
+  if ((readJson(path.join(runDir, 'tracker.json'), {}) || {}).direct && !(outcome.reason === 'stopped')) {
     const t = ticketDirect('end', outcome.status);
     trackerNote = t.ok ? t.end : `Jira not updated: ${t.reason}`;
     fs.writeSync(log, `\n[launcher] ticket: ${trackerNote}\n`);

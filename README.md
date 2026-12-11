@@ -100,7 +100,14 @@ for Jira tasks, a comment on the ticket. Outcomes:
 - **needs_detail / plan_rejected / env_failed / blocked**: stopped before any
   code; no PR, the reason is in the notification and `conveyor_status`.
 
-To stop runs in a project, create `.conveyor/STOP` in it.
+To stop runs in a project, create `.conveyor/STOP` in it (`limits.stop_file`). This is
+enforced by code, not left to the model: a running run cannot enter its next stage
+(`journal.js` refuses), cannot push, open or change a PR/MR, write to Jira or start an
+agent (the guard hooks refuse), and the launcher ends it within a minute. It is
+recorded `interrupted` (reason `stopped`) with its slot and checkpoints kept, and Jira
+is left as it was. While the file exists `conveyor_start` and `conveyor_resume` refuse
+and nothing resumes by itself. Delete it, then `conveyor_resume <run>` continues from
+the last completed stage (a scheduled run continues at the next poll).
 
 ### Stopped runs continue where they stopped
 

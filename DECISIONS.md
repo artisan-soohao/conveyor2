@@ -492,3 +492,28 @@ turns + plan-reviewer opus 5-9 turns, about $1) was made 3 times.
   reused plan saves about $1 per restart or re-run (planner + reviewer on opus;
   KB-418 paid for 3 plans, it would now pay for 1); a sonnet plan reviewer cuts
   the reviewer's share of each plan that is made by roughly 3-5x.
+
+## The STOP file is enforced by code (2026-12-12)
+
+The run skill was told to check `.conveyor/STOP` before each stage. In a real run a
+STOP placed right after the resume was ignored: the run implemented, reviewed and
+pushed. A stop that depends on the model reading a line of the skill is not a stop.
+
+- ✅ **Stage boundaries** (`journal.js`): `set stage` refuses while STOP exists
+  and `checkpoint` records the finished stage then refuses to go on; both exit 4
+  and write `interrupted` / `stopped` as the outcome. Recording the checkpoint
+  first means the work done so far is what a resume continues from.
+- ✅ **Nothing leaves the machine** (guard hooks): git push, gh/glab PR/MR
+  create/merge/edit/comment, gh/glab api writes, the launcher's Jira helper
+  (`ticket-direct.js`), Jira writes over curl, and MCP tools that create MRs or
+  write to Jira/Confluence are denied; so is starting an agent (new
+  `Agent|Task` PreToolUse hook). Reads stay allowed so the run can wind down.
+- ✅ **Launcher**: polls for STOP; once it appears the run gets a grace period
+  (60 s, `CONVEYOR2_STOP_GRACE_MS`) to end itself, then is killed. The outcome is
+  `interrupted` / `stopped` whatever the run recorded (unless it had already opened
+  its PR), the slot is kept, and the end-of-run Jira update is skipped. A STOP there
+  before the launch starts nothing, not even the ticket read and label swap.
+- ✅ **Start and resume** refuse while STOP exists; autoResume waits. Why
+  `interrupted` and not a new status: every resume path already treats
+  interrupted as "continue from the last checkpoint", and the reason `stopped`
+  plus the summary say why.
