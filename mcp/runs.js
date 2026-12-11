@@ -15,6 +15,7 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 const { home, readJson, writeJson, slug, fill, which, IS_WIN, withLock } = require('../engine/lib/common');
 const config = require('../engine/lib/config');
+const resumeLib = require('../engine/lib/resume');
 
 const ENGINE = path.join(__dirname, '..', 'engine');
 const LAUNCHER = path.join(__dirname, 'launcher.js');
@@ -322,14 +323,18 @@ function startLocked({ repo, task, resumeOf, scheduled, fresh, reason, auto }) {
   fs.mkdirSync(dir, { recursive: true });
   writeJson(path.join(dir, 'resolved-config.json'), cfg);
   const prevJournal = resumeOf ? readJson(path.join(resumeOf.dir, 'journal.json'), {}) || {} : {};
-  const resumeReason = resumeOf ? (reason || 'interrupted') : null;
-  writeJson(path.join(dir, 'task.json'), { key, text, branch, resume, resume_of: resumeOf ? resumeOf.id : null, resume_reason: resumeReason,
+  let resumeReason = resumeOf ? (reason || 'interrupted') : null;
+  // A new run of a ticket that was classified and planned before reuses that (engine/lib/resume.js ticketSource):
+  // the plan is redone only if the ticket text changed, or with `fresh`.
+  let reuse = null;
+  if (!resumeOf && !fresh && !text && resumeLib.ticketSource(cfg.store.runs, key)) { reuse = 'ticket'; resume = true; resumeReason = 'ticket_checkpoint'; }
+  writeJson(path.join(dir, 'task.json'), { key, text, branch, resume, resume_of: resumeOf ? resumeOf.id : null, resume_reason: resumeReason, reuse,
     scheduled: !!scheduled, scheduler_label: scheduled && scheduled.label ? scheduled.label : (scheduled ? cfg.scheduler.label : null) });
   writeJson(path.join(dir, 'journal.json'), {});
   const run = {
     id, key, text, branch, repo: cfg.project.repo, project: cfg.project.slug,
     state: 'starting', started_at: new Date().toISOString(), resume_of: resumeOf ? resumeOf.id : null,
-    resume_reason: resumeReason, resume_from_stage: resumeOf ? prevJournal.stage || resumeOf.stage || null : null,
+    resume_reason: resumeReason, reuse, resume_from_stage: resumeOf ? prevJournal.stage || resumeOf.stage || null : null,
     auto_resumes: auto ? (resumeOf.auto_resumes || 0) + 1 : 0,
     claude, engine: ENGINE,
   };

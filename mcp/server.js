@@ -143,6 +143,11 @@ function describeRun(r, detail) {
     if (j.redo && j.redo.length && j.redo[0].reason !== 'not completed') s += `; redoing ${j.redo[0].stage} on: ${j.redo[0].reason}`;
     lines.push(s);
   }
+  if (r.reuse === 'ticket') {
+    const j = r.journal_resume || {};
+    lines.push(j.resume_at ? `  reuses: ${(j.kept || []).join(' + ') || 'nothing'} of ${r.key} from ${j.from || 'its ticket journal'}; starts at ${j.resume_at}${j.redo && j.redo[0] && j.redo[0].stage !== 'IMPLEMENT' ? ` (${j.redo[0].reason})` : ''}`
+      : `  reuses: ${r.key}'s earlier classification and plan, unless the ticket text changed`);
+  }
   if (o.status) lines.push(`  outcome: ${o.status}${o.summary ? ` — ${o.summary}` : ''}`);
   if (r.resumed_by) lines.push(`  continued: as run ${r.resumed_by}`);
   else if (o.retry_after && r.state === 'interrupted') lines.push(`  resumes: by itself after ${o.retry_after} (while Conveyor's MCP server is running), or now with conveyor_resume ${r.id}`);
@@ -190,7 +195,8 @@ const handlers = {
         'so completed stages are skipped (unless the branch, ticket or config changed) and work in its slot is kept. Pass fresh: true to start over instead. ' +
         'Use conveyor_status to follow it.';
     }
-    return `Started ${r.key} in the background (run ${r.id}).\n` +
+    const reuse = r.reuse === 'ticket' ? `${r.key} was classified and planned before: this run reuses that plan unless the ticket text changed (fresh: true plans again).\n` : '';
+    return `Started ${r.key} in the background (run ${r.id}).\n` + reuse +
       `Branch ${r.branch}, project ${r.repo}.\n` +
       'It will plan, implement, test, review and open a PR on its own. You will get a desktop notification when it finishes; ' +
       'use conveyor_status to follow it.';

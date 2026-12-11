@@ -39,7 +39,12 @@
  *   node journal.js list-parked
  *   node journal.js ticket <file>              fingerprint the task text (summary + description)
  *   node journal.js checkpoint <STAGE> [json]  a stage is done: record it with HEAD, ticket and config prints
- *   node journal.js resume                     continue task.json resume_of from its first stage left
+ *   node journal.js resume                     continue task.json resume_of from its first stage left, or (reuse:
+ *                                              "ticket") reuse the ticket's CLASSIFY and PLAN checkpoints
+ *
+ * The plan lives in $CONVEYOR2_RUN_DIR/plan.json and nowhere else: the journal's
+ * `plan` is a mirror of that file, rewritten from it by checkpoint PLAN, resume
+ * and checkpoint-in (see engine/lib/resume.js).
  *
  * checkpoint/resume are what make an interrupted run continue where it stopped
  * instead of starting over: see engine/lib/resume.js.
@@ -178,6 +183,9 @@ switch (cmd) {
     if (!durable) fail(`no durable journal for ${ticketKey} at ${durablePath}`);
     const live = readEphemeral();
     const merged = mergeDurableOverLive(live, durable);
+    // plan.json is the plan; the durable copy of the journal's mirror never overrides it.
+    const planFile = resume.readPlan(runDir);
+    if (planFile) merged.plan = planFile.value;
     writeEphemeral(merged);
     process.stdout.write(JSON.stringify(merged, null, 2) + '\n');
     break;
@@ -221,8 +229,18 @@ switch (cmd) {
     const cfg = resolvedConfig();
     const j = readEphemeral();
     j.checkpoints = j.checkpoints || {};
+    j.run_id = path.basename(runDir);
+    const extra = {};
+    if (stage === 'PLAN') {
+      // plan.json is the plan. Mirror it into the journal; a run that only set the journal's plan gets the file written.
+      const file = (data && typeof data.plan_file === 'string' && data.plan_file) || 'plan.json';
+      let p = resume.readPlan(runDir, file);
+      if (!p && j.plan) { resume.writePlan(path.join(runDir, file), j.plan); p = resume.readPlan(runDir, file); }
+      if (p) { j.plan = p.value; extra.plan_file = file; extra.plan_sha = p.sha; }
+    }
     j.checkpoints[stage] = {
       ...(data && typeof data === 'object' ? data : { value: data }),
+      ...extra,
       at: new Date().toISOString(),
       head: resume.headOf(j.workspace && j.workspace.path),
       ticket_fp: j.ticket_fp || null,
@@ -239,20 +257,34 @@ switch (cmd) {
   case 'resume': {
     const cfg = resolvedConfig();
     const task = readJson(path.join(runDir, 'task.json'), {}) || {};
-    if (!task.resume_of) fail('task.json has no resume_of: this run does not continue another one');
+    const byTicket = !task.resume_of && task.reuse === 'ticket';
+    if (!task.resume_of && !byTicket) fail('task.json has no resume_of: this run does not continue another one');
     const runsDir = expand((cfg.store && cfg.store.runs) || path.dirname(runDir));
-    const src = resume.findSource(runsDir, task.resume_of);
+    const live = readEphemeral();
+    const src = byTicket ? resume.ticketSource(runsDir, task.key) : resume.findSource(runsDir, task.resume_of);
+    if (!src && byTicket) {
+      // Nothing to reuse after all (the ticket's journal went away): an ordinary run from CLASSIFY.
+      live.resume = { from: null, reason: task.resume_reason || null, resume_at: 'CLASSIFY', step: resume.STEP.CLASSIFY, kept: [],
+        redo: [{ stage: 'CLASSIFY', reason: `no checkpoints for ${task.key}` }], copied: [], at: new Date().toISOString() };
+      writeEphemeral(live);
+      process.stdout.write(JSON.stringify(live.resume, null, 2) + '\n');
+      break;
+    }
     if (!src) fail(`run ${task.resume_of} was not found in ${runsDir}`);
     if (src.task.key && task.key && src.task.key !== task.key) fail(`run ${src.id} is for ${src.task.key}, not ${task.key}`);
-    const live = readEphemeral();
     const current = { head: resume.headOf(live.workspace && live.workspace.path), ticket_fp: live.ticket_fp || null, config_hash: resume.configHash(cfg) };
     const { checkpoints, legacy } = resume.checkpointsOf(src.journal, src.dir);
+    const planApproved = task.resume_reason === 'plan_approved';
+    // A new run keeps the ticket's plan only up to PLAN, and in a gated project only a plan someone approved.
+    const gated = cfg.stages && cfg.stages.plan && cfg.stages.plan.approval === 'gated';
+    const upTo = byTicket ? (gated && !(checkpoints.PLAN && checkpoints.PLAN.approved) ? 'CLASSIFY' : 'PLAN') : null;
     const result = resume.evaluate({ checkpoints, current, sourceConfigHash: resume.configHash(src.config), dir: live.workspace && live.workspace.path,
-      planApproved: task.resume_reason === 'plan_approved' });
-    const { journal, copied } = resume.carryOver({ live, src, runDir, result });
+      planApproved, upTo });
+    const { journal, copied, plan } = resume.carryOver({ live, src, runDir, result, onlyKept: byTicket });
+    if (planApproved && journal.checkpoints.PLAN) journal.checkpoints.PLAN = { ...journal.checkpoints.PLAN, approved: true };
     journal.resume = {
-      from: src.id, requested: task.resume_of, reason: task.resume_reason || null, resume_at: result.resume_at, step: resume.STEP[result.resume_at],
-      kept: result.kept, redo: result.redo, copied, legacy_source: legacy, at: new Date().toISOString(),
+      from: src.id, requested: task.resume_of || null, reason: task.resume_reason || null, resume_at: result.resume_at, step: resume.STEP[result.resume_at],
+      kept: result.kept, redo: result.redo, copied, plan, legacy_source: legacy, at: new Date().toISOString(),
       ticket_compared: !!current.ticket_fp, pr_url: result.resume_at === 'DONE' ? (checkpoints.SHIP && checkpoints.SHIP.pr_url) || null : undefined,
     };
     writeEphemeral(journal);

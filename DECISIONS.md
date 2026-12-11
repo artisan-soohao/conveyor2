@@ -419,3 +419,76 @@ tracker.json in the run dir says what was done (`direct`, `read`, `picked_up`, `
 the skill does by hand only what is not marked done. When `start` fails, `direct` is false and the
 run does every Jira step itself, as before. Comments (plan, PR link, needs-detail) stay with the
 model: their text is the model's work.
+
+## Classify and plan: once per ticket text, and cheaper (2026-12-12)
+
+KB-418 took 7 runs (about $9.45). Classify (a haiku subagent: ~18k cache-write
+for a 3-token answer) ran on every restart, and the plan (planner opus 16-17
+turns + plan-reviewer opus 5-9 turns, about $1) was made 3 times.
+
+- ✅ **Resume reuses classify and plan, proven by tests.** `conveyor_resume`,
+  auto-resume (usage limit, scheduled) and `conveyor_start` on an interrupted
+  ticket continue the run (engine/tests/resume.test.js, mcp/test/mcp.test.js
+  check `resume_at` IMPLEMENT with CLASSIFY + PLAN kept). The run skill now says
+  outright that a kept stage is never run again: no classify.js, no
+  classify/planner/plan-reviewer agent, no second plan comment.
+- ✅ **A new run of a finished ticket reuses them too.** Before, `conveyor_start`
+  after a `needs_help`, a PR or an early `blocked` began from scratch. Now
+  start() sees CLASSIFY/PLAN checkpoints in `tickets/<KEY>/journal.json` and
+  writes `reuse: "ticket"` into task.json; `journal.js resume` keeps those two
+  stages on the same rules (ticket print, config hash, HEAD) and nothing later:
+  only classify/plan journal fields, `classify.json`, `plan.json`, and the
+  decisions whose `by` is classify or plan. Why not later stages too: a run that
+  finished is not "stopped part-way"; implement and review are what a human
+  re-runs a ticket for. Escape hatches: an edited ticket, or `fresh: true`. In a
+  `gated` project only a plan marked `approved` (by a plan_approved
+  continuation) is reused, so a new start cannot slip past the gate.
+- ✅ **Config hash ignores `run` and `agents`.** What a run loads and which
+  models its agents use don't change the work. Without this, adding
+  `run.mcp_servers` to KB's config (a866461) would have re-planned every stopped
+  KB run once. The source run's resolved-config is now hashed with today's
+  rules first (the stored hash is the fallback), so a change in what the hash
+  covers never looks like a config change.
+- ✅ **One source of truth for the plan: `plan.json` in the run dir.** The past
+  gotcha: continuations restored the journal's `plan` (checkpoint-in merged the
+  durable copy over the live one) and ignored an edited `plan.json`. Now
+  `checkpoint PLAN` mirrors the file into the journal and records its sha (or
+  writes the file from the journal for a skill that only set the journal);
+  `resume` copies `plan.json` and rewrites the mirror from it, reporting
+  `plan.edited` when the file differs from the checkpoint; `checkpoint-in`
+  takes the plan from the file. The panel still reads the mirror.
+- ✅ **Deterministic classify** (`engine/skills/run/lib/classify.js`, no model):
+  an AC section (`Acceptance criteria`, `Definition of done`, `AC1:` lines),
+  Given/When/Then (lines or one sentence) -> `has_ac`; numbered steps plus what
+  happened or should have -> `has_repro`; a title with no description ->
+  `neither`. Blockers from `ticket-meta.json` links (`is blocked by`) and
+  prose ("blocked by", "depends on", "waiting on"), with Done/Closed/Resolved
+  ones moved to `blockers_done`. Same output fields as the agent plus
+  `decided` and `source: rules`; the journal's `classify` is unchanged. Exit 3
+  hands the ticket to the haiku agent: thin tickets whose criteria must be
+  inferred, and prose that only hints at a bug. It never decides `neither` for
+  a ticket with a description, because `neither` stops an unattended run.
+  `ticket-meta.json` is a separate file so `ticket.txt` (and its fingerprint,
+  which existing checkpoints compare against) stays as it was.
+- ✅ **Agent models per project: `agents.models`.** Frontmatter is fixed by the
+  plugin. Checked with Claude Code 2.1.341: an Agent call with `model: "sonnet"`
+  on `conveyor:conveyor-classify` (frontmatter haiku) ran on sonnet
+  (`modelUsage` showed claude-sonnet). So the run skill passes `model` from
+  `resolved-config.json` on every agent call, and the launcher passes
+  `agents.models.reviewer` to the review engine as `CONVEYOR_REVIEW_MODEL` /
+  `CONVEYOR_VERIFY_MODEL`. Generated agent copies (`--agents`) were not used:
+  they would sit next to the plugin's agents under a different name.
+  - Planner stays **opus**: for an unattended run the plan is the main quality
+    lever. It fixes the touch-set, the tests to write and every decision the MR
+    records, and nobody reviews it before code is written. A weaker plan costs
+    more later in implement/fix loops and in human review.
+  - Plan-reviewer moves to **sonnet**: it checks a finished plan against the
+    ticket's text (coverage, scope creep), a reading task, and it can only send
+    the plan back once. Its frontmatter is sonnet too, so a skill that forgets
+    the parameter still gets the default.
+  - Classify stays haiku, now only as the fallback.
+- What each saves, roughly, per KB-418-like ticket: classify on rules costs no
+  model call for most tickets (~18k cache-write per run saved, every run); a
+  reused plan saves about $1 per restart or re-run (planner + reviewer on opus;
+  KB-418 paid for 3 plans, it would now pay for 1); a sonnet plan reviewer cuts
+  the reviewer's share of each plan that is made by roughly 3-5x.

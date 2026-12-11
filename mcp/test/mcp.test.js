@@ -158,6 +158,7 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
   check(/"tool_use"/.test(fs.readFileSync(path.join(runDir1, 'claude.jsonl'), 'utf8')), 'the raw events are kept in claude.jsonl');
   check(g(['rev-parse', '--abbrev-ref', 'HEAD'], repo) === 'main' && !fs.existsSync(path.join(repo, 'deps.txt')), 'your own checkout is untouched');
   check(fenv.CLAUDE_CODE_DISABLE_AUTO_MEMORY === '1', 'a run never loads the user\'s auto-memory', JSON.stringify(fenv));
+  check(fenv.CONVEYOR_REVIEW_MODEL === 'opus', 'the review engine gets agents.models.reviewer as its model (default opus)', JSON.stringify(fenv));
   check(!argv.includes('--strict-mcp-config') && !argv.includes('--mcp-config') && !argv.includes('--settings'), 'with run.mcp_servers unset, claude loads MCP servers and plugins as before', JSON.stringify(argv));
   check(/run\.mcp_servers is not set/.test(log1), 'and claude.log says how to load less', log1.slice(0, 600));
   r = await c.call('conveyor_status', { run_id: id1 });
@@ -267,6 +268,10 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
   const id4 = runId(r.text);
   const done4 = await waitDone(id4);
   check(done4 && done4.outcome.status === 'pr_opened' && done4.key === done3.key && done4.slot_released, 'approval resumes the same task to a PR and frees its slot', JSON.stringify(done4));
+  {
+    const res4 = JSON.parse(fs.readFileSync(path.join(HOME, 'runs', fs.readdirSync(path.join(HOME, 'runs')).filter(x => x !== 'tickets')[0], id4, 'fake-resume.json'), 'utf8'));
+    check(res4.resume_at === 'IMPLEMENT' && res4.kept.join() === 'CLASSIFY,PLAN' && res4.plan && !res4.plan.edited, 'the approval continuation reuses the classification and the approved plan: no classify or planner again', JSON.stringify(res4));
+  }
 
   console.log('\nslots run out');
   // slot-1 holds the crashed task; the default config has 2 slots, so one more fits, then none.
@@ -643,8 +648,18 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     check(new RegExp(`continued: as run ${h2}`).test(r.text), 'and the earlier run shows which run continued it', r.text);
     r = await c.call('conveyor_start', { task: 'KB-77' });
     const h3 = runId(r.text);
-    check(!/Resuming/.test(r.text), 'a ticket whose last run finished starts fresh', r.text);
+    check(!/Resuming/.test(r.text) && /classified and planned before: this run reuses that plan/.test(r.text), 'a ticket whose last run finished starts a new run, which reuses its plan', r.text);
     await waitDone(h3);
+    const res3a = readJ(h3, 'fake-resume.json');
+    const t3 = readJ(h3, 'task.json');
+    check(t3.reuse === 'ticket' && !t3.resume_of && res3a.resume_at === 'IMPLEMENT' && res3a.kept.join() === 'CLASSIFY,PLAN' && fs.existsSync(path.join(dirOf(h3), 'plan.json')),
+      'from the ticket journal: classification and plan kept, no classify or planner, starts at IMPLEMENT', JSON.stringify({ t3, res3a }));
+    r = await c.call('conveyor_status', { run_id: h3 });
+    check(/reuses: CLASSIFY \+ PLAN of KB-77/.test(r.text), 'conveyor_status says what it reused', r.text);
+    r = await c.call('conveyor_start', { task: 'KB-77', fresh: true });
+    const h4 = runId(r.text);
+    await waitDone(h4);
+    check(!readJ(h4, 'task.json').reuse && !fs.existsSync(path.join(dirOf(h4), 'fake-resume.json')), 'fresh: true plans again from scratch', JSON.stringify(readJ(h4, 'task.json')));
 
     // fresh: true starts over; conveyor_resume continues an explicit run.
     r = await c.call('conveyor_start', { task: 'KB-78' });

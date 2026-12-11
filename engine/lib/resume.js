@@ -24,6 +24,17 @@
  *
  * Runs from before checkpoints existed have none: CLASSIFY and PLAN are
  * inferred from the journal's classify and plan fields, nothing later.
+ *
+ * A new run of a ticket (conveyor_start, the scheduler; not `fresh`) whose last
+ * run did not stop part-way still reuses that ticket's CLASSIFY and PLAN from
+ * <store.runs>/tickets/<KEY>/journal.json, on the same rules (ticketSource):
+ * the ticket text is what decides whether the plan still stands.
+ *
+ * The plan has one source of truth: plan.json in the run folder that holds the
+ * PLAN checkpoint. The journal's `plan` field is only a mirror of it (for the
+ * panel), rewritten from the file at every PLAN checkpoint and every resume, so
+ * a plan edited in plan.json after its checkpoint (say, before approving it) is
+ * the plan the continuation uses.
  */
 const fs = require('fs');
 const path = require('path');
@@ -42,7 +53,7 @@ const FIELDS = {
   GOALS: ['review'],
 };
 /* Never carried over: this run's own. */
-const OWN = ['outcome', 'stage', 'workspace', 'guardrails_verified', 'guardrails_verified_at', 'test_runs', 'ticket_fp', 'ticket_key',
+const OWN = ['outcome', 'stage', 'run_id', 'workspace', 'guardrails_verified', 'guardrails_verified_at', 'test_runs', 'ticket_fp', 'ticket_key',
   'resume', 'adopted_work', 'checkpoints', 'parked', 'parked_reason'];
 
 const readJson = (p, d) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return d; } };
@@ -56,7 +67,8 @@ function stable(v) {
 function configHash(cfg) {
   if (!cfg) return null;
   const c = JSON.parse(JSON.stringify(cfg));
-  delete c.store; delete c.scheduler; delete c.notify;
+  // What a run loads and which models its agents use don't change the work it planned.
+  delete c.store; delete c.scheduler; delete c.notify; delete c.run; delete c.agents;
   if (c.stages && c.stages.plan) { delete c.stages.plan.approval; delete c.stages.plan.approval_ttl_hours; }
   return crypto.createHash('sha1').update(stable(c)).digest('hex').slice(0, 16);
 }
@@ -129,22 +141,25 @@ function findSource(runsDir, id) {
  * current: { head, ticket_fp, config_hash }, source config hash for legacy ones.
  * Returns { resume_at, kept: [stage], redo: [{ stage, reason }] }.
  */
-function evaluate({ checkpoints, current, sourceConfigHash, dir, planApproved }) {
+function evaluate({ checkpoints, current, sourceConfigHash, dir, planApproved, upTo = null }) {
   const kept = [];
   let redo = null;
-  for (const stage of STAGES) {
+  const stages = upTo ? STAGES.slice(0, STAGES.indexOf(upTo) + 1) : STAGES;
+  for (const stage of stages) {
     const cp = checkpoints[stage];
     if (!cp) { redo = redo || { stage, reason: 'not completed' }; break; }
     if (cp.ticket_fp && current.ticket_fp && cp.ticket_fp !== current.ticket_fp) { redo = { stage, reason: 'the ticket was edited after this stage' }; break; }
     const approvedPlan = planApproved && stage === 'PLAN';
     if (stage !== 'CLASSIFY' && !approvedPlan) {
-      const was = cp.config_hash || sourceConfigHash;
+      // The source run's own config, hashed now, first: the hash's rules may have changed since the checkpoint was written.
+      const was = sourceConfigHash || cp.config_hash;
       if (was && current.config_hash && was !== current.config_hash) { redo = { stage, reason: 'the project config changed' }; break; }
       const h = headStill(dir, cp.head, current.head);
       if (!h.ok) { redo = { stage, reason: h.why }; break; }
     }
     kept.push(stage);
   }
+  if (!redo && upTo && upTo !== STAGES[STAGES.length - 1]) redo = { stage: STAGES[STAGES.indexOf(upTo) + 1], reason: 'a new run of the ticket redoes the work after the plan' };
   const resume_at = redo ? redo.stage : 'DONE';
   const redone = redo ? STAGES.slice(STAGES.indexOf(redo.stage)) : [];
   return { resume_at, kept, redo: redo ? [redo, ...redone.slice(1).map(s => ({ stage: s, reason: `after ${redo.stage}` }))] : [] };
@@ -152,6 +167,7 @@ function evaluate({ checkpoints, current, sourceConfigHash, dir, planApproved })
 
 /* Artifacts in the run folder that belong to a stage. */
 function artifactsFor(stage, files) {
+  if (stage === 'CLASSIFY') return files.filter(f => f === 'classify.json');
   if (stage === 'PLAN') return files.filter(f => /^plan(\..+)?\.json$/.test(f));
   if (stage === 'GOALS') return files.filter(f => f === 'goals.json');
   if (stage === 'REVIEW') return files.filter(f => /^review-r\d+\.(json|out)$/.test(f));
@@ -162,10 +178,16 @@ function artifactsFor(stage, files) {
  * Carry a source run into this one. Mutates and returns the live journal;
  * copies the kept stages' artifacts into runDir.
  */
-function carryOver({ live, src, runDir, result }) {
+function carryOver({ live, src, runDir, result, onlyKept = false }) {
   const keptSet = new Set(result.kept);
   const j = { ...live };
-  for (const [k, v] of Object.entries(src.journal || {})) if (!OWN.includes(k) && !(k in j && ['gates'].includes(k))) j[k] = v;
+  // onlyKept (a new run reusing a ticket's checkpoints): nothing but the kept stages' own fields.
+  const keptFields = new Set(result.kept.flatMap(s => FIELDS[s] || []));
+  for (const [k, v] of Object.entries(src.journal || {})) {
+    if (OWN.includes(k) || (k in j && ['gates'].includes(k))) continue;
+    if (onlyKept && !keptFields.has(k)) continue;
+    j[k] = v;
+  }
   for (const stage of STAGES) if (!keptSet.has(stage)) for (const f of FIELDS[stage] || []) delete j[f];
   if (!keptSet.has('IMPLEMENT')) { j.fix_loops_used = 0; j.fix_loop_tests_unlocked = false; }
   const cps = checkpointsOf(src.journal, src.dir).checkpoints;
@@ -174,7 +196,7 @@ function carryOver({ live, src, runDir, result }) {
   try { files = fs.readdirSync(src.dir); } catch { }
   const copied = [];
   // Review rounds continue only if the goal ledger they were run against is kept.
-  const stagesWithFiles = ['PLAN', 'GOALS', ...(keptSet.has('GOALS') ? ['REVIEW'] : [])];
+  const stagesWithFiles = ['CLASSIFY', 'PLAN', 'GOALS', ...(keptSet.has('GOALS') ? ['REVIEW'] : [])];
   for (const stage of stagesWithFiles) {
     if (stage !== 'REVIEW' && !keptSet.has(stage)) continue;
     for (const f of artifactsFor(stage, files)) {
@@ -182,11 +204,62 @@ function carryOver({ live, src, runDir, result }) {
       if (!fs.existsSync(to)) { fs.copyFileSync(path.join(src.dir, f), to); copied.push(f); }
     }
   }
-  // Decisions made so far stand, unless everything is redone.
-  if (result.kept.length && files.includes('decisions.json') && !fs.existsSync(path.join(runDir, 'decisions.json'))) {
-    fs.copyFileSync(path.join(src.dir, 'decisions.json'), path.join(runDir, 'decisions.json')); copied.push('decisions.json');
+  // The plan: plan.json is its one source. Bring it from the source run (or, for a run from before
+  // plan.json was kept, write it from the journal) and mirror it into the journal.
+  let plan = null;
+  if (keptSet.has('PLAN')) {
+    const to = path.join(runDir, 'plan.json');
+    if (!fs.existsSync(to) && src.journal && src.journal.plan) { writePlan(to, src.journal.plan); copied.push('plan.json (from the journal)'); }
+    plan = readPlan(runDir);
+    if (plan) {
+      j.plan = plan.value;
+      const cp = j.checkpoints.PLAN || {};
+      plan.edited = !!(cp.plan_sha && cp.plan_sha !== plan.sha);
+    }
   }
-  return { journal: j, copied };
+  // Decisions made so far stand, unless everything is redone.
+  // A new run reusing a ticket's plan keeps only the decisions made while classifying and planning.
+  if (result.kept.length && files.includes('decisions.json') && !fs.existsSync(path.join(runDir, 'decisions.json'))) {
+    if (onlyKept) {
+      const all = readJson(path.join(src.dir, 'decisions.json'), []);
+      const mine = (Array.isArray(all) ? all : []).filter(d => d && /classif|plan/i.test(String(d.by || '')));
+      fs.writeFileSync(path.join(runDir, 'decisions.json'), JSON.stringify(mine, null, 2)); copied.push(`decisions.json (${mine.length} from classify and plan)`);
+    } else { fs.copyFileSync(path.join(src.dir, 'decisions.json'), path.join(runDir, 'decisions.json')); copied.push('decisions.json'); }
+  }
+  return { journal: j, copied, plan: plan ? { file: 'plan.json', sha: plan.sha, edited: plan.edited } : null };
 }
 
-module.exports = { STAGES, STEP, configHash, ticketFingerprint, headOf, headStill, checkpointsOf, findSource, evaluate, carryOver };
+/* plan.json of a run folder: { value, sha } or null. */
+function readPlan(dir, file = 'plan.json') {
+  let raw;
+  try { raw = fs.readFileSync(path.join(dir, file), 'utf8'); } catch { return null; }
+  let value;
+  try { value = JSON.parse(raw); } catch { value = raw; }
+  return { value, sha: crypto.createHash('sha1').update(raw).digest('hex').slice(0, 16) };
+}
+
+function writePlan(to, plan) {
+  fs.writeFileSync(to, typeof plan === 'string' ? plan : JSON.stringify(plan, null, 2));
+}
+
+/* <store.runs>/tickets/<KEY>/journal.json: the ticket's last checkpointed state. */
+function ticketJournalPath(runsDir, key) { return path.join(runsDir, 'tickets', key, 'journal.json'); }
+
+/*
+ * A new (not resumed) run of a ticket: the ticket's durable journal as a source
+ * for CLASSIFY and PLAN, with the run folder that wrote it for plan.json and
+ * decisions.json. null if it has neither checkpoint.
+ */
+function ticketSource(runsDir, key) {
+  if (!key) return null;
+  const p = ticketJournalPath(runsDir, key);
+  const j = readJson(p, null);
+  if (!j || !j.checkpoints || !(j.checkpoints.CLASSIFY || j.checkpoints.PLAN)) return null;
+  const runDir = j.run_id ? path.join(runsDir, j.run_id) : null;
+  const dir = runDir && fs.existsSync(runDir) ? runDir : path.dirname(p);
+  return { id: j.run_id ? `tickets/${key} (run ${j.run_id})` : `tickets/${key}`, dir, journal: j, task: { key },
+    config: runDir ? readJson(path.join(runDir, 'resolved-config.json'), null) : null };
+}
+
+module.exports = { STAGES, STEP, configHash, ticketFingerprint, headOf, headStill, checkpointsOf, findSource, evaluate, carryOver,
+  readPlan, writePlan, ticketJournalPath, ticketSource };

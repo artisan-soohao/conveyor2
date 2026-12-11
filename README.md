@@ -116,7 +116,13 @@ ticket changed). Uncommitted work the stopped run left in its slot is its own:
 the next claim commits it as `conveyor: <KEY> checkpoint` and carries on from it.
 
 - `conveyor_start KB-123` resumes the ticket's last run if it stopped part-way;
-  pass `fresh: true` to start over. `conveyor_resume <run>` resumes a named run
+  pass `fresh: true` to start over. If the last run finished (a PR, `needs_help`,
+  `blocked` before its claim...), the new run still reuses the ticket's
+  classification and plan from `<store.runs>/tickets/<KEY>/journal.json` and starts
+  at IMPLEMENT, unless the ticket text changed (in a `gated` project, only a plan
+  someone approved). `fresh: true` plans again.
+- The plan is `plan.json` in the run dir, and only that: edit it while a plan
+  waits for approval and the approved run uses your edit. `conveyor_resume <run>` resumes a named run
   (also one that ended `blocked` after claiming its slot).
 - Stopped by a usage limit ("You've hit your … limit · resets 9:50pm"), the run
   is recorded `interrupted` with `retry_after` (the reset + 2 minutes; an hour
@@ -205,6 +211,15 @@ A run then gets only those servers (an `--mcp-config` file with `--strict-mcp-co
 With `tracker.mcp_server` (or `scheduler.mcp_server`) set, the launcher also reads a run's Jira ticket itself before Claude starts, through that server and with no model, and writes it as plain text to the run's `ticket.txt` (summary, status, labels, points, parent, links, description, people's comments). The run works from that file instead of reading the ticket's raw JSON with its Jira tool. The same way, with no model, a scheduled ticket's labels (`conveyor-running`, then `conveyor-pr-open` or `conveyor-needs-help`) and the `tracker.states.claimed` / `pr_open` transitions are set by Conveyor itself (`mcp/ticket-direct.js`). If the direct read fails, the run does every Jira step itself as before. Comments on the ticket are still written by the run.
 
 A failed poll is not silent. Its error is kept in `~/.conveyor2/scheduler.json` (`last_error`, `last_error_at`, `error_streak`; cleared by the next good poll) and shown by `conveyor_status` and `conveyor_poll`. When two polls in a row fail you get one desktop notification (a `conveyor_poll` you ran notifies on its first failure). The search's own output is in `~/.conveyor2/scheduler-search.log`.
+
+### Which model each agent uses
+
+```yaml
+agents:
+  models: { planner: opus, plan_reviewer: sonnet }   # any of classify, planner, plan_reviewer, reviewer, implementer, test_author
+```
+
+Values are `haiku`, `sonnet`, `opus` or `fable`. Defaults: classify haiku (and only for tickets the rules in `classify.js` cannot read), planner opus, plan_reviewer sonnet, reviewer opus, implementer and test_author sonnet. A run passes them as the Agent tool's `model` (which overrides the agents' frontmatter); the reviewer's goes to the review engine as `CONVEYOR_REVIEW_MODEL`. Changing them does not make a stopped run plan again.
 
 ### No questions, no approvals
 

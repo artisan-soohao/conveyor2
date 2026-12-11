@@ -23,7 +23,7 @@ const runDir = process.env.CONVEYOR2_RUN_DIR;
 const ENGINE = process.argv[process.argv.indexOf('--plugin-dir') + 1];
 fs.writeFileSync(path.join(runDir, 'fake-argv.json'), JSON.stringify(process.argv.slice(2)));
 fs.writeFileSync(path.join(runDir, 'fake-env.json'), JSON.stringify({ CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: process.env.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS || null,
-  CLAUDE_CODE_DISABLE_AUTO_MEMORY: process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY || null }));
+  CLAUDE_CODE_DISABLE_AUTO_MEMORY: process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY || null, CONVEYOR_REVIEW_MODEL: process.env.CONVEYOR_REVIEW_MODEL || null }));
 // The lean run's --mcp-config and --settings files, as claude saw them (the launcher removes them at the end).
 const argAfter = n => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : null; };
 const ticketBefore = fs.existsSync(path.join(runDir, 'ticket.txt')) ? fs.readFileSync(path.join(runDir, 'ticket.txt'), 'utf8') : null;

@@ -26,6 +26,19 @@ Paths used throughout:
 
 Journal helper: `node "$E/skills/run/lib/journal.js" set <path> <json-or-string>`.
 
+**Agent models.** Every time you invoke one of Conveyor's agents, pass the Agent
+tool's `model` parameter from `resolved-config.json` `agents.models`:
+`conveyor-classify` → `classify`, `conveyor-planner` → `planner`,
+`conveyor-plan-reviewer` → `plan_reviewer`, `conveyor-implementer` →
+`implementer`, `conveyor-test-author` → `test_author`. The project chooses
+them; the agents' own frontmatter is only the fallback. (The review engine
+gets `reviewer` from the launcher.)
+
+**The plan is `$CONVEYOR2_RUN_DIR/plan.json`.** That file is the one source of
+truth for the plan: read it, edit it, hand it to agents. The journal's `plan`
+is a mirror that `journal.js checkpoint PLAN` and `journal.js resume` rewrite
+from the file; never treat the journal copy as the plan.
+
 **Checkpoints.** When a stage completes, record it:
 `node "$E/skills/run/lib/journal.js" checkpoint <STAGE> '<json>'` (stages, in order:
 `CLASSIFY PLAN IMPLEMENT TESTS GOALS REVIEW SUITE SHIP`). It stores the slot's HEAD,
@@ -120,7 +133,10 @@ interrupted and keeps its slot; it is continued later from its last checkpoint
 
 This run continues an earlier one of the same task (`resume_of`; `resume_reason`
 is `interrupted`, `usage_limit`, `plan_approved`, `scheduled_interrupted` or
-`resumed`). Don't redo what it finished:
+`resumed`), or it is a new run of a ticket that was classified and planned
+before (`reuse: "ticket"`, `resume_reason: ticket_checkpoint`, no `resume_of`:
+it reuses the ticket's CLASSIFY and PLAN checkpoints and does the rest anew).
+Don't redo what is already done:
 
 1. Steps 0 and 1 as usual. Step 2: read the ticket and fingerprint it as usual.
 2. Step 4: claim the slot. The same slot comes back. If the earlier run left
@@ -139,7 +155,13 @@ is `interrupted`, `usage_limit`, `plan_approved`, `scheduled_interrupted` or
    step 8 (rounds continue from the copied `review-rN.json` numbering and the
    carried-over budget) · `SUITE` step 9 · `SHIP` step 11 · `DONE` (the earlier
    run opened its PR but never recorded it): record `pr_opened` with the printed
-   `pr_url`. Skipped stages' outputs are in the run dir and journal; use them.
+   `pr_url`. Skipped stages' outputs are in the run dir and journal; use them:
+   `classify.json` and the journal's `classify` for CLASSIFY, `plan.json` for
+   PLAN. **A kept stage is never run again**: past CLASSIFY, do not run
+   classify.js or invoke `conveyor-classify`; past PLAN, do not invoke
+   `conveyor-planner` or `conveyor-plan-reviewer`, and do not post the plan
+   to the ticket again. Only an edited ticket (`resume` says so in `redo`)
+   sends the run back through them.
    A stage that was interrupted half-way has its partial work in the slot (as
    commits): continue from it, don't start it over.
 
@@ -192,6 +214,11 @@ Then write the task as plain text (summary, description, acceptance criteria;
 for `text`, the text) to `$CONVEYOR2_RUN_DIR/ticket.txt` and fingerprint it:
 `node "$E/skills/run/lib/journal.js" ticket "$CONVEYOR2_RUN_DIR/ticket.txt"`. A
 resumed run compares this with its checkpoints to see whether the ticket changed.
+Put the summary on the first line of `ticket.txt`, the rest below it.
+
+For Jira, also write `$CONVEYOR2_RUN_DIR/ticket-meta.json`:
+`{ "parent": "<parent key or null>", "links": [ { "key": "KB-12", "relation": "is blocked by", "status": "<status name>", "category": "<status category key: new | indeterminate | done>" } ] }`
+(every issue link, `relation` worded from this ticket's side).
 
 - **`resume: true`**: step 4 next, then `journal.js resume` (see "Resuming a
   stopped run"); classify only if it says `resume_at: CLASSIFY`.
@@ -200,7 +227,19 @@ resumed run compares this with its checkpoints to see whether the ticket changed
 
 First: `node "$E/skills/run/lib/journal.js" set stage CLASSIFY` (conveyor_status shows it).
 
-Render the task as plain text and invoke the `conveyor-classify` agent.
+Classify by rules first; no model is needed for most tickets:
+
+```bash
+node "$E/skills/run/lib/classify.js" "$CONVEYOR2_RUN_DIR/ticket.txt" --meta "$CONVEYOR2_RUN_DIR/ticket-meta.json"
+```
+
+- Exit 0 (`decided: true`): that JSON is the classification. Use it as is.
+- Exit 3 (`decided: false`: a thin ticket whose criteria must be inferred, or
+  prose the rules cannot read): invoke the `conveyor-classify` agent (model
+  `agents.models.classify`) with the task as plain text and use its JSON. Keep
+  the rules' `blocked_by` and `parent_key` if the agent's are empty.
+
+Write the classification you used to `$CONVEYOR2_RUN_DIR/classify.json`. Then:
 
 - `shape: "neither"`: the task states no goal at all. For Jira, post
   one comment naming what's missing (its `missing[]`), through redaction (§12).
@@ -265,9 +304,9 @@ the task text and the plan.
   how it settled each as a decision. Whatever is still open after that, settle
   by the narrower reading and record it in `decisions.json`. Carry on.
 
-Write the final plan to `$CONVEYOR2_RUN_DIR/plan.json` and
-`journal.js set plan <the plan JSON>`, then
-`journal.js checkpoint PLAN '{"aligned": <reviewer verdict>, "plan_file": "plan.json"}'`. For Jira, post the plan to the ticket
+Write the final plan to `$CONVEYOR2_RUN_DIR/plan.json`, then
+`journal.js checkpoint PLAN '{"aligned": <reviewer verdict>, "plan_file": "plan.json"}'`
+(it mirrors the file into the journal's `plan` and records its hash). For Jira, post the plan to the ticket
 **as a record, not a question**: approach, touch-set, migrations, risks and
 every decision made so far with its reasoning, through redaction (§12). Say it
 is proceeding; never ask for confirmation.
@@ -290,7 +329,8 @@ Invoke `conveyor-implementer` with the plan, the task, and
 secret, a broken tool: never a judgment call): if it changed nothing, outcome
 `blocked` with its reason and exit; if code exists, go to step 10 (needs help).
 On `escalate` (the work is materially larger than planned), re-plan once in
-the same narrower spirit and implement that; do not stop.
+the same narrower spirit (rewrite `plan.json` and `journal.js checkpoint PLAN`
+again) and implement that; do not stop.
 
 When the implementer is done: `git add -A && git commit -m "conveyor: <KEY> implement"`
 in the slot, then `journal.js checkpoint IMPLEMENT '{"commit": "<sha>"}'`.
@@ -419,8 +459,8 @@ First: `node "$E/skills/run/lib/journal.js" set stage SHIP` (conveyor_status sho
    node "$E/skills/run/lib/pr-sections.js" --plan "$CONVEYOR2_RUN_DIR/plan.json" --decisions "$CONVEYOR2_RUN_DIR/decisions.json"
    ```
    (touch-set, affected flows, risk, how to verify; every question the run
-   decided, with its reasoning; for a resumed run the plan comes back from the
-   journal's `plan`); what was proven and how (the ledger table);
+   decided, with its reasoning; for a resumed run too, the plan is
+   `plan.json`); what was proven and how (the ledger table);
    `least_confident` and the plan reviewer's `scope_concerns`. No Claude or
    tool attribution footer.
 5. Never merge, never mark a draft ready, never enable auto-merge.

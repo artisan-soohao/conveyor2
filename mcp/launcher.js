@@ -47,6 +47,12 @@ const slotsRoot = cfg.workspace && cfg.workspace.slots && cfg.workspace.slots.ro
 const addDirs = [runDir, slotsRoot].filter(Boolean);
 for (const d of addDirs) fs.mkdirSync(d, { recursive: true });
 
+// The review engine runs its own claude -p calls: agents.models.reviewer is its model (and the verifier's).
+function reviewModels(c) {
+  const m = c.agents && c.agents.models && c.agents.models.reviewer;
+  return m ? { CONVEYOR_REVIEW_MODEL: m, CONVEYOR_VERIFY_MODEL: m } : {};
+}
+
 // Only the MCP servers and plugins the run needs, and no auto-memory (lean.js).
 let lean;
 try { lean = require('./lean').plan(cfg, { repo: run.repo, runDir }); }
@@ -91,7 +97,7 @@ const child = spawn(cmd, args, hiddenConsole({
   // In print mode Claude Code stops background work (e.g. a subagent dispatched
   // in the background) 10 minutes after the last turn, which killed runs mid-
   // IMPLEMENT. Wait as long as the run may last; the hard timeout below still ends it.
-  env: { ...process.env, PATH: runPath, CONVEYOR2_RUN_DIR: runDir, MSYS_NO_PATHCONV: '1', CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: String(limitMin * 60000), ...lean.env },
+  env: { ...process.env, PATH: runPath, CONVEYOR2_RUN_DIR: runDir, MSYS_NO_PATHCONV: '1', CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: String(limitMin * 60000), ...reviewModels(cfg), ...lean.env },
 }));
 update({ claude_pid: child.pid });
 

@@ -64,6 +64,21 @@ console.log('\nfingerprints and config hash');
   check(resume.configHash(cfg) === resume.configHash(gated), 'plan approval and scheduler settings do not count as a config change');
   const other = JSON.parse(JSON.stringify(cfg)); other.stages.test.command = 'npm test';
   check(resume.configHash(cfg) !== resume.configHash(other), 'a changed test command does');
+  const lean = JSON.parse(JSON.stringify(cfg)); lean.run.mcp_servers = ['atlassian-kb']; lean.agents.models.planner = 'sonnet';
+  check(resume.configHash(cfg) === resume.configHash(lean), 'what a run loads (run.*) and agent models (agents.*) do not either: no re-plan for them');
+}
+
+console.log('\nagent models');
+{
+  check(JSON.stringify(cfg.agents.models) === JSON.stringify({ classify: 'haiku', planner: 'opus', plan_reviewer: 'sonnet', reviewer: 'opus', implementer: 'sonnet', test_author: 'sonnet' }),
+    'defaults: planner opus, plan reviewer sonnet, classify haiku', JSON.stringify(cfg.agents.models));
+  const o = config.withDefaults({ agents: { models: { planner: 'sonnet' } } }, repo);
+  check(o.agents.models.planner === 'sonnet' && o.agents.models.plan_reviewer === 'sonnet' && o.agents.models.reviewer === 'opus', 'a project overrides one agent and keeps the rest');
+  const bad = config.withDefaults({ scm: { provider: 'github', base: 'main' }, stages: { test: { command: 'x' } }, agents: { models: { planner: 'gpt-4', writer: 'opus' } } }, repo);
+  const p = config.problems(bad).join('\n');
+  check(/agents\.models\.planner must be one of haiku, sonnet, opus, fable/.test(p) && /agents\.models\.writer is not an engine agent/.test(p), 'an unknown model or agent is a config problem', p);
+  const fm = fs.readFileSync(path.join(__dirname, '..', 'agents', 'conveyor-plan-reviewer.md'), 'utf8');
+  check(/^model: sonnet$/m.test(fm), 'the plan reviewer\'s own frontmatter matches its default (sonnet)');
 }
 
 console.log('\nresume at each stage boundary');
@@ -190,6 +205,82 @@ console.log('\njournal.js checkpoint and resume (CLI)');
   const wrong = mkRun('kb-2-x', { task: { key: 'KB-2', resume: true, resume_of: 'kb-1-a' }, journal: {} });
   let refused = false; try { J(wrong, 'resume'); } catch (er) { refused = /is for KB-1, not KB-2/.test(String(er.stderr)); }
   check(refused, 'resume refuses another ticket\'s run');
+}
+
+console.log('\nthe plan has one source: plan.json');
+{
+  const wt = path.join(tmp, 'wt3');
+  g(['clone', '-q', remote, wt], tmp);
+  for (const [k, v] of [['user.email', 't@t'], ['user.name', 't'], ['core.autocrlf', 'false']]) g(['config', k, v], wt);
+  g(['checkout', '-qb', 'conveyor/kb-3'], wt);
+  const ws = { slot: 'slot-3', path: wt, branch: 'conveyor/kb-3' };
+  const T = { key: 'KB-3', branch: 'conveyor/kb-3' };
+  const ticket = dir => { fs.writeFileSync(path.join(dir, 'ticket.txt'), 'KB-3 seller filter\n\nAcceptance criteria:\n- filter by status\n'); J(dir, 'ticket', path.join(dir, 'ticket.txt')); };
+
+  // A run that classified and planned, then waited at the gate.
+  const a = mkRun('kb-3-a', { task: T, journal: { workspace: ws }, files: { 'classify.json': { shape: 'has_ac', confidence: 'high', source: 'rules' },
+    'decisions.json': [{ question: 'which statuses?', decision: 'all', by: 'planner' }, { question: 'helper?', decision: 'reuse', by: 'implementer' }] } });
+  ticket(a);
+  J(a, 'set', 'classify', '{"shape":"has_ac","confidence":"high","parent_key":null}'); J(a, 'checkpoint', 'CLASSIFY', '{"shape":"has_ac"}');
+  J(a, 'set', 'plan', '{"approach":"journal only"}');
+  J(a, 'checkpoint', 'PLAN', '{"aligned":true,"plan_file":"plan.json"}');
+  let ja = readJ(path.join(a, 'journal.json'));
+  check(readJ(path.join(a, 'plan.json')).approach === 'journal only' && ja.checkpoints.PLAN.plan_sha && ja.checkpoints.PLAN.plan_file === 'plan.json',
+    'checkpoint PLAN writes plan.json when only the journal had the plan, and records its hash', JSON.stringify(ja.checkpoints.PLAN));
+  writeJ(path.join(a, 'plan.json'), { approach: 'from the file' });
+  J(a, 'checkpoint', 'PLAN', '{"aligned":true,"plan_file":"plan.json"}');
+  ja = readJ(path.join(a, 'journal.json'));
+  check(ja.plan.approach === 'from the file' && ja.run_id === 'kb-3-a', 'when both exist, the file wins: the journal\'s plan is its mirror', JSON.stringify(ja.plan));
+  check(readJ(path.join(runsDir, 'tickets', 'KB-3', 'journal.json')).run_id === 'kb-3-a', 'the ticket journal names the run folder that holds the plan');
+
+  // Someone edits the plan while it waits, then approves it: the edited plan is the one used.
+  writeJ(path.join(a, 'plan.json'), { approach: 'edited by a human' });
+  const b = mkRun('kb-3-b', { task: { ...T, resume: true, resume_of: 'kb-3-a', resume_reason: 'plan_approved' }, journal: { workspace: ws } });
+  ticket(b);
+  const outB = JSON.parse(J(b, 'resume'));
+  const jb = readJ(path.join(b, 'journal.json'));
+  check(outB.resume_at === 'IMPLEMENT' && outB.kept.join() === 'CLASSIFY,PLAN', 'approval continuation: no classify, no plan; starts at IMPLEMENT', JSON.stringify(outB));
+  check(readJ(path.join(b, 'plan.json')).approach === 'edited by a human' && jb.plan.approach === 'edited by a human' && outB.plan.edited === true,
+    'the plan edited in plan.json after its checkpoint is the plan used (journal mirror follows the file), reported as edited', JSON.stringify(outB.plan));
+  check(jb.checkpoints.PLAN.approved === true && outB.copied.includes('classify.json'), 'the approved plan is marked approved; the full classify result comes along', JSON.stringify(outB.copied));
+
+  // checkpoint-in (the old gotcha): the durable journal's plan never overrides this run's plan.json.
+  J(b, 'checkpoint', 'IMPLEMENT');
+  const durable = path.join(runsDir, 'tickets', 'KB-3', 'journal.json');
+  writeJ(durable, { ...readJ(durable), plan: { approach: 'stale durable copy' } });
+  const jin = JSON.parse(J(b, 'checkpoint-in', 'KB-3'));
+  check(jin.plan.approach === 'edited by a human', 'checkpoint-in restores the journal but keeps plan.json\'s plan', JSON.stringify(jin.plan));
+  writeJ(durable, { ...readJ(durable), plan: { approach: 'edited by a human' } });
+
+  // A new run of the ticket (conveyor_start after the last run finished): the ticket journal's classify + plan, nothing later.
+  const c = mkRun('kb-3-c', { task: { ...T, resume: true, resume_of: null, resume_reason: 'ticket_checkpoint', reuse: 'ticket' }, journal: { workspace: ws } });
+  ticket(c);
+  const outC = JSON.parse(J(c, 'resume'));
+  const jc = readJ(path.join(c, 'journal.json'));
+  check(outC.resume_at === 'IMPLEMENT' && outC.kept.join() === 'CLASSIFY,PLAN' && /kb-3-b/.test(outC.from), 'a new run reuses the ticket\'s classification and plan and starts at IMPLEMENT', JSON.stringify(outC));
+  check(jc.plan.approach === 'edited by a human' && jc.classify.shape === 'has_ac' && !jc.checkpoints.IMPLEMENT && (jc.fix_loops_used || 0) === 0,
+    'with the plan from plan.json and no later stage carried over', JSON.stringify({ cps: Object.keys(jc.checkpoints), plan: jc.plan }));
+  const dc = readJ(path.join(c, 'decisions.json'));
+  check(dc.length === 1 && dc[0].by === 'planner', 'only the decisions made while classifying and planning come along', JSON.stringify(dc));
+
+  // ... but not when the ticket text changed.
+  const d = mkRun('kb-3-d', { task: { ...T, resume: true, resume_of: null, reuse: 'ticket' }, journal: { workspace: ws } });
+  fs.writeFileSync(path.join(d, 'ticket.txt'), 'KB-3 seller filter, and export\n'); J(d, 'ticket', path.join(d, 'ticket.txt'));
+  const outD = JSON.parse(J(d, 'resume'));
+  check(outD.resume_at === 'CLASSIFY' && /ticket was edited/.test(outD.redo[0].reason) && !fs.existsSync(path.join(d, 'plan.json')), 'an edited ticket: classify and plan again', JSON.stringify(outD));
+
+  // In a gated project a new run reuses only a plan someone approved.
+  const gatedCfg = JSON.parse(JSON.stringify(cfg)); gatedCfg.stages.plan.approval = 'gated';
+  writeJ(durable, { ...readJ(durable), checkpoints: { ...readJ(durable).checkpoints, PLAN: { ...readJ(durable).checkpoints.PLAN, approved: false } } });
+  const e = mkRun('kb-3-e', { task: { ...T, resume: true, resume_of: null, reuse: 'ticket' }, journal: { workspace: ws }, cfgOver: gatedCfg });
+  ticket(e);
+  const outE = JSON.parse(J(e, 'resume'));
+  check(outE.resume_at === 'PLAN' && outE.kept.join() === 'CLASSIFY', 'gated project, plan never approved: classification reused, the plan goes back through the gate', JSON.stringify(outE));
+
+  // No ticket journal: an ordinary run, not a failure.
+  const f2 = mkRun('kb-4-a', { task: { key: 'KB-4', branch: 'conveyor/kb-4', resume: true, resume_of: null, reuse: 'ticket' }, journal: {} });
+  const outF = JSON.parse(J(f2, 'resume'));
+  check(outF.resume_at === 'CLASSIFY' && outF.kept.length === 0, 'no checkpoints for the ticket: start at CLASSIFY', JSON.stringify(outF));
 }
 
 console.log('\na slot adopts the same ticket\'s uncommitted work');

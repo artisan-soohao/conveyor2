@@ -12,6 +12,15 @@ const { home, expand, projectSlug, git } = require('./common');
 const CONFIG_REL = path.join('.conveyor', 'config.yml');
 /* auto: never stop for the plan. gated: stop until conveyor_approve_plan. Scheduled runs are always auto. */
 const APPROVALS = ['auto', 'gated'];
+/*
+ * The model each engine agent runs on, overridable per project as agents.models
+ * in .conveyor/config.yml. Agent frontmatter is fixed by the plugin, so a run
+ * applies these through the Agent tool's `model` parameter (which wins over the
+ * frontmatter) and, for the review engine, CONVEYOR_REVIEW_MODEL. Why these
+ * defaults: DECISIONS.md, "Agent models".
+ */
+const AGENT_MODELS = { classify: 'haiku', planner: 'opus', plan_reviewer: 'sonnet', reviewer: 'opus', implementer: 'sonnet', test_author: 'sonnet' };
+const MODEL_ALIASES = ['haiku', 'sonnet', 'opus', 'fable'];
 
 function repoRoot(dir) {
   try { return path.resolve(git(['rev-parse', '--show-toplevel'], dir)); } catch { return null; }
@@ -58,6 +67,8 @@ function withDefaults(c, repo) {
 
   out.scheduler = { enabled: false, label: 'scheduled', status: 'To Do', interval_min: 15, max_parallel: 3, ...(out.scheduler || {}) };
   out.run = { mcp_servers: null, plugins: [], ...(out.run || {}) };
+  out.agents = { ...(out.agents || {}) };
+  out.agents.models = { ...AGENT_MODELS, ...(out.agents.models || {}) };
   out.autonomy = { push: 'auto', pr: 'auto', ...(out.autonomy || {}) };
   out.notify = { desktop: true, tracker_comment: true, ...(out.notify || {}) };
   out.limits = { stop_file: '.conveyor/STOP', ...(out.limits || {}) };
@@ -87,6 +98,11 @@ function problems(c) {
   const strList = v => Array.isArray(v) && v.every(x => typeof x === 'string' && x.trim());
   if (rn.mcp_servers != null && !strList(rn.mcp_servers)) p.push('run.mcp_servers must be a list of MCP server names');
   if (rn.plugins != null && !(Array.isArray(rn.plugins) && (!rn.plugins.length || strList(rn.plugins)))) p.push('run.plugins must be a list of plugin names');
+  const models = (c.agents && c.agents.models) || {};
+  for (const [k, v] of Object.entries(models)) {
+    if (!(k in AGENT_MODELS)) p.push(`agents.models.${k} is not an engine agent (${Object.keys(AGENT_MODELS).join(', ')})`);
+    else if (!MODEL_ALIASES.includes(v)) p.push(`agents.models.${k} must be one of ${MODEL_ALIASES.join(', ')}, not "${v}"`);
+  }
   const sc = c.scheduler;
   if (sc && sc.enabled) {
     if (c.tracker.provider !== 'jira') p.push('scheduler.enabled needs tracker.provider: jira');
@@ -98,4 +114,4 @@ function problems(c) {
   return p;
 }
 
-module.exports = { CONFIG_REL, APPROVALS, repoRoot, configPath, load, withDefaults, problems };
+module.exports = { CONFIG_REL, APPROVALS, AGENT_MODELS, MODEL_ALIASES, repoRoot, configPath, load, withDefaults, problems };
