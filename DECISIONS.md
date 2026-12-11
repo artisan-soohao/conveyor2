@@ -461,15 +461,15 @@ turns + plan-reviewer opus 5-9 turns, about $1) was made 3 times.
   an AC section (`Acceptance criteria`, `Definition of done`, `AC1:` lines),
   Given/When/Then (lines or one sentence) -> `has_ac`; numbered steps plus what
   happened or should have -> `has_repro`; a title with no description ->
-  `neither`. Blockers from `ticket-meta.json` links (`is blocked by`) and
+  `neither`. Blockers from ticket.txt's `Link: is blocked by ...` lines (the
+  launcher's layout, ticket-direct.js; the skill writes the same when it reads the ticket) and
   prose ("blocked by", "depends on", "waiting on"), with Done/Closed/Resolved
   ones moved to `blockers_done`. Same output fields as the agent plus
   `decided` and `source: rules`; the journal's `classify` is unchanged. Exit 3
   hands the ticket to the haiku agent: thin tickets whose criteria must be
   inferred, and prose that only hints at a bug. It never decides `neither` for
   a ticket with a description, because `neither` stops an unattended run.
-  `ticket-meta.json` is a separate file so `ticket.txt` (and its fingerprint,
-  which existing checkpoints compare against) stays as it was.
+  Only the summary and Description are classified: comments and the header are not the ticket's goal.
 - ✅ **Agent models per project: `agents.models`.** Frontmatter is fixed by the
   plugin. Checked with Claude Code 2.1.341: an Agent call with `model: "sonnet"`
   on `conveyor:conveyor-classify` (frontmatter haiku) ran on sonnet

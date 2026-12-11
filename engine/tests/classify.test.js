@@ -79,6 +79,27 @@ console.log('\nblockers');
   check(none.blocked_by.length === 0 && none.parent_key === null, 'no blockers and no parent: empty list and null');
 }
 
+console.log('\nthe launcher\'s ticket.txt (jira-direct.js renderTicket)');
+{
+  const { renderTicket } = require('../../mcp/jira-direct');
+  const issue = { key: 'KB-418', fields: {
+    summary: 'Seller payout report', issuetype: { name: 'Story' }, status: { name: 'To Do' }, labels: ['scheduled'],
+    parent: { key: 'KB-400', fields: { summary: 'Payouts', status: { name: 'In Progress' } } },
+    issuelinks: [
+      { type: { inward: 'is blocked by', outward: 'blocks' }, inwardIssue: { key: 'KB-410', fields: { summary: 'Payout table', status: { name: 'Done' } } } },
+      { type: { inward: 'is blocked by', outward: 'blocks' }, inwardIssue: { key: 'KB-411', fields: { summary: 'Bank API', status: { name: 'In Progress' } } } },
+      { type: { inward: 'is blocked by', outward: 'blocks' }, outwardIssue: { key: 'KB-420', fields: { summary: 'Later work', status: { name: 'To Do' } } } },
+    ],
+    description: 'Finance needs a monthly payout report.\n\nAcceptance criteria:\n- A CSV per seller per month\n- Totals match the payouts table',
+    comment: { comments: [{ author: { displayName: 'Ana' }, created: '2026-12-01', body: 'Steps to reproduce:\n1. open\n2. click\nActual: error' }] },
+  } };
+  const r = classify(renderTicket(issue));
+  check(r.decided && r.shape === 'has_ac', 'its Description section is classified (has_ac), not the header or comments', r);
+  check(r.parent_key === 'KB-400' && r.blocked_by.join() === 'KB-411' && r.blockers_done.join() === 'KB-410', 'parent and blockers come from its Parent:/Link: lines (Done apart; "blocks" is not a blocker)', r);
+  const empty = classify(renderTicket({ key: 'KB-9', fields: { summary: 'Look into checkout', status: { name: 'To Do' } } }));
+  check(empty.decided && empty.shape === 'neither', 'a Description of "(none)" is a title-only ticket: neither', empty);
+}
+
 console.log('\ncommand line');
 {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'conveyor2-classify-'));

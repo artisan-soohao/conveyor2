@@ -214,11 +214,11 @@ Then write the task as plain text (summary, description, acceptance criteria;
 for `text`, the text) to `$CONVEYOR2_RUN_DIR/ticket.txt` and fingerprint it:
 `node "$E/skills/run/lib/journal.js" ticket "$CONVEYOR2_RUN_DIR/ticket.txt"`. A
 resumed run compares this with its checkpoints to see whether the ticket changed.
-Put the summary on the first line of `ticket.txt`, the rest below it.
-
-For Jira, also write `$CONVEYOR2_RUN_DIR/ticket-meta.json`:
-`{ "parent": "<parent key or null>", "links": [ { "key": "KB-12", "relation": "is blocked by", "status": "<status name>", "category": "<status category key: new | indeterminate | done>" } ] }`
-(every issue link, `relation` worded from this ticket's side).
+When you write `ticket.txt` yourself for a Jira ticket, use the launcher's layout, which
+classify.js reads: `KB-123: <summary>`, then one line each `Parent: KB-40 "<summary>" (<status>)`
+and `Link: <relation from this ticket's side, e.g. is blocked by> KB-12 "<summary>" (<status>)`,
+a blank line, `Description:` and the description (`(none)` if empty), then `Comments:` if any.
+For `text`, the summary on the first line and the rest below it.
 
 - **`resume: true`**: step 4 next, then `journal.js resume` (see "Resuming a
   stopped run"); classify only if it says `resume_at: CLASSIFY`.
@@ -230,7 +230,7 @@ First: `node "$E/skills/run/lib/journal.js" set stage CLASSIFY` (conveyor_status
 Classify by rules first; no model is needed for most tickets:
 
 ```bash
-node "$E/skills/run/lib/classify.js" "$CONVEYOR2_RUN_DIR/ticket.txt" --meta "$CONVEYOR2_RUN_DIR/ticket-meta.json"
+node "$E/skills/run/lib/classify.js" "$CONVEYOR2_RUN_DIR/ticket.txt"
 ```
 
 - Exit 0 (`decided: true`): that JSON is the classification. Use it as is.

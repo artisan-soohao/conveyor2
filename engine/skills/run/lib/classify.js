@@ -14,9 +14,12 @@
  * Usage:
  *   node classify.js <ticket.txt> [--meta <ticket-meta.json>]
  *
- * ticket.txt: the summary on its first line, then the description and any
- * acceptance criteria (what step 2 of the run skill writes).
- * ticket-meta.json (optional): { "parent": "KB-40" | null,
+ * ticket.txt: as ticket-direct.js (jira-direct.js renderTicket) writes it, or the run skill in
+ * the same layout: "KEY: summary", header lines ("Parent: KB-40 \"...\" (Status)",
+ * "Link: is blocked by KB-12 \"...\" (Done)", ...), then "Description:" and optionally
+ * "Comments:". Plain text (a text task: summary on the first line, the rest below) works too.
+ * Only the summary and the description are classified; comments are not the ticket's goal.
+ * ticket-meta.json (optional, overrides the header): { "parent": "KB-40" | null,
  *   "links": [ { "key": "KB-12", "relation": "is blocked by", "status": "In Progress", "category": "indeterminate" } ] }
  *   relation is the link's wording from this ticket's side; category is Jira's
  *   status category key (new | indeterminate | done) when known.
@@ -94,16 +97,43 @@ function blockers(text, meta) {
   return { open, done };
 }
 
+/* The launcher's layout: header lines, "Description:", "Comments:". null if the text is not in it. */
+function structured(raw) {
+  const d = raw.search(/^Description:[ \t]*$/m);
+  if (d < 0) return null;
+  const lines = raw.slice(0, d).split('\n');
+  const summary = (lines[0] || '').replace(/^[A-Z][A-Z0-9]+-\d+:\s*/, '').trim();
+  let rest = raw.slice(d).replace(/^Description:[ \t]*\n?/, '');
+  const c = rest.search(/^Comments:[ \t]*$/m);
+  if (c >= 0) rest = rest.slice(0, c);
+  rest = rest.trim() === '(none)' ? '' : rest;
+  const ref = /([A-Z][A-Z0-9]+-\d+)(?:\s+"[^"\n]*")?(?:\s+\(([^)\n]+)\))?\s*$/;
+  let parent = null;
+  const links = [];
+  for (const l of lines.slice(1)) {
+    let m;
+    if ((m = /^Parent:\s*(.*)$/.exec(l)) && (m = ref.exec(m[1]))) parent = m[1];
+    else if ((m = /^Link:\s*(.+?)\s+([A-Z][A-Z0-9]+-\d+)(?:\s+"[^"\n]*")?(?:\s+\(([^)\n]+)\))?\s*$/.exec(l))) links.push({ key: m[2], relation: m[1], status: m[3] || null });
+  }
+  return { summary, body: rest, header: lines.slice(1).join('\n'), parent, links };
+}
+
 function classify(text, meta = {}) {
   const raw = String(text || '').replace(/\r\n?/g, '\n');
-  const lines = raw.split('\n');
-  const first = lines.findIndex(l => l.trim());
-  const summary = first >= 0 ? lines[first].trim() : '';
-  const bodyLines = first >= 0 ? lines.slice(first + 1) : [];
+  const st = structured(raw);
+  let summary, bodyLines;
+  if (st) { summary = st.summary; bodyLines = st.body.split('\n'); }
+  else {
+    const lines = raw.split('\n');
+    const first = lines.findIndex(l => l.trim());
+    summary = first >= 0 ? lines[first].trim() : '';
+    bodyLines = first >= 0 ? lines.slice(first + 1) : [];
+  }
   const body = bodyLines.join('\n').trim();
   const secs = sections(bodyLines);
-  const { open, done } = blockers(raw, meta);
-  const parent = meta.parent || null;
+  const m = { parent: meta.parent !== undefined ? meta.parent : st ? st.parent : null, links: Array.isArray(meta.links) ? meta.links : st ? st.links : [] };
+  const { open, done } = blockers(st ? `${summary}\n${body}` : raw, m);
+  const parent = m.parent || null;
   const base = { blocked_by: open, blockers_done: done, parent_key: parent, missing: [], inferred_criteria: [], source: 'rules' };
   const out = (decided, shape, confidence, reasoning, extra = {}) => ({ decided, shape, confidence, ...base, ...extra, reasoning });
 
