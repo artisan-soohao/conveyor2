@@ -82,12 +82,25 @@ test('the pane shows a running run with its stage and latest actions', async ($,
   }
 })
 
-test('the pane shows every slot of the project with its live state', async ($, on) => {
+test('the runs pane sums up each project\'s slots in one line', async ($, on) => {
   fakeDisk(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.command.run({ command: 'conveyor', args: '' } as any)
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /^repo$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /1 of 4 free · 1 busy · 1 held · 1 stuck/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Button', text: /^All slots$/ } as any)).toBeTruthy()
+  await ui.unmount()
+})
+
+test('/conveyor-slots opens a pane with every slot of every project', async ($, on) => {
+  fakeDisk(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'conveyor-slots', args: '' } as any)
+
+  const ui = await $.ui.mount({ ...PANE, requestId: 'conveyor-slots', props: { ...PANE.props, title: 'Conveyor slots' }, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /1 project · 1 of 4 slots free/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /^repo$/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /1 of 4 free/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /slot-1 · KB-783 · IMPLEMENT/ })).toBeTruthy()

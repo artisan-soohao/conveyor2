@@ -54,6 +54,9 @@ Review, Test, MR), its latest log lines, a plan waiting for approval, and the
 last few finished runs with their outcome and PR link. It only reads
 `~/.conveyor2/runs`: approving a plan or stopping a run stays in chat. Type
 `/conveyor` if the pane is closed. Skip it with `setup --no-panel`.
+The runs pane sums up each project's slots in one line. `/conveyor-slots` (or
+its **All slots** button) opens a second pane with every slot of every project:
+free, busy, held for a plan, or stuck, with its ticket, stage and branch.
 
 To install the panel alone, at a terminal session's prompt:
 

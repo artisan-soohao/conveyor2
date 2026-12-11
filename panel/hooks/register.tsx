@@ -6,6 +6,8 @@ import type { Expanded, RunView, SlotView } from '../types'
 
 const PANE = 'conveyor-runs'
 const TITLE = 'Conveyor'
+const SLOTS_PANE = 'conveyor-slots'
+const SLOTS_TITLE = 'Conveyor slots'
 const POLL_MS = 3000
 const SHOWN_RECENT = 5
 const LOG_KEEP = 20
@@ -237,10 +239,46 @@ async function refresh($: any) {
 
 let ticking = false
 
+const SLOT_LABEL = { free: 'Free', busy: 'Busy', held: 'Held', stale: 'Stuck', unused: 'Not created' } as const
+const SLOT_COLOR = { free: 'success', busy: 'suggestion', held: 'warning', stale: 'error', unused: undefined } as const
+
+/* Each project with every slot: its state, task, stage, branch and why it is stuck. */
+function slotList({ Box, Text }: any, slots: SlotView[], now: number) {
+  const projects = [...new Set(slots.map(s => s.project))]
+  return projects.map(p => {
+    const mine = slots.filter(s => s.project === p)
+    const usable = mine.filter(s => s.status !== 'unused')
+    const free = mine.filter(s => s.status === 'free' || s.status === 'unused').length
+    return (
+      <Box key={`slots-${p}`} flexDirection="column">
+        <Box flexDirection="row" justifyContent="space-between">
+          <Text bold>{p}</Text>
+          <Text dimColor size="caption">{free} of {mine.length} free</Text>
+        </Box>
+        {mine.map(s => (
+          <Box key={`slot-${p}-${s.slot}`} flexDirection="column">
+            <Box flexDirection="row" justifyContent="space-between">
+              <Text size="caption">{s.slot}{s.task ? ` · ${s.task}` : ''}{s.stage ? ` · ${s.stage}` : ''}</Text>
+              <Text size="caption" color={SLOT_COLOR[s.status]} dimColor={s.status === 'unused'}>{SLOT_LABEL[s.status]}</Text>
+            </Box>
+            {(s.branch || s.claimedAt) && (
+              <Text dimColor size="caption" wrap="truncate-end">
+                {[s.branch, s.claimedAt ? ageText(s.claimedAt, now) : ''].filter(Boolean).join(' · ')}
+              </Text>
+            )}
+            {s.note && <Text dimColor={s.status !== 'stale'} color={s.status === 'stale' ? 'error' : undefined} size="caption" wrap="wrap">{s.note}</Text>}
+          </Box>
+        ))}
+        {usable.length === 0 && <Text dimColor size="caption">No slots created yet.</Text>}
+      </Box>
+    )
+  })
+}
+
 /* Opens the pane; says why when it can't instead of failing silently. */
-async function openPane($: any, when: string): Promise<string | null> {
+async function openPane($: any, when: string, id: string = PANE, title: string = TITLE): Promise<string | null> {
   try {
-    const opened = await $.ui.open({ id: PANE, title: TITLE })
+    const opened = await $.ui.open({ id, title })
     if (opened.isPlaced) return null
     $.ui.log(`Conveyor pane not shown (${when}): ${opened.reason}`)
     return String(opened.reason)
@@ -254,6 +292,7 @@ async function openPane($: any, when: string): Promise<string | null> {
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'conveyor', description: 'Show the Conveyor runs pane' })
+    await $.command.register({ name: 'conveyor-slots', description: 'Show every project\'s Conveyor slots' })
     // The desktop app attaches after session.start, so this open can fail with no-surface;
     // session.attach below opens it again once the app is there.
     void openPane($, 'session start')
@@ -275,6 +314,35 @@ export const register: Register = on => {
     await refresh($)
     const notShown = await openPane($, '/conveyor')
     return { text: notShown ? `Conveyor pane could not be shown: ${notShown}` : 'Conveyor pane opened.' }
+  })
+
+  on('command.run', { command: 'conveyor-slots' }, async $ => {
+    await refresh($)
+    const notShown = await openPane($, '/conveyor-slots', SLOTS_PANE, SLOTS_TITLE)
+    return { text: notShown ? `Conveyor slots pane could not be shown: ${notShown}` : 'Conveyor slots pane opened.' }
+  })
+
+  /* Every project's slots in one place: a pane of its own, opened by /conveyor-slots or the runs pane's All slots button. */
+  on('ui.render', { component: 'Pane', requestId: SLOTS_PANE }, async ($, e) => {
+    const { Box, Text, Button } = $.ui.resolve(e)
+    const slots = await read($, slotsAtom)
+    const checkedAt = await read($, checkedAtom)
+    const now = checkedAt || Date.now()
+    const free = slots.filter(s => s.status === 'free' || s.status === 'unused').length
+    const projects = [...new Set(slots.map(s => s.project))]
+    return (
+      <Box flexDirection="column" gap={1}>
+        <Box flexDirection="row" justifyContent="space-between">
+          <Text dimColor size="caption">
+            {projects.length} project{projects.length === 1 ? '' : 's'} · {free} of {slots.length} slots free
+            {checkedAt ? ` · checked ${new Date(checkedAt).toTimeString().slice(0, 8)}` : ''}
+          </Text>
+          <Button key="refresh-slots" label="Refresh" onPress={() => refresh($)} />
+        </Box>
+        {projects.length === 0 && <Text dimColor>No project has a slot yet. A project's slots appear after its first run.</Text>}
+        {slotList({ Box, Text }, slots, now)}
+      </Box>
+    )
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
@@ -370,37 +438,22 @@ export const register: Register = on => {
     }
 
 
-    const SLOT_LABEL = { free: 'Free', busy: 'Busy', held: 'Held', stale: 'Stuck', unused: 'Not created' } as const
-    const SLOT_COLOR = { free: 'success', busy: 'suggestion', held: 'warning', stale: 'error', unused: undefined } as const
     const projects = [...new Set(slots.map(s => s.project))]
     const slotsBlock = projects.length > 0 && (
-      <Box flexDirection="column" gap={1}>
-        <Text dimColor size="caption">Slots</Text>
+      <Box flexDirection="column">
+        <Box flexDirection="row" justifyContent="space-between">
+          <Text dimColor size="caption">Slots</Text>
+          <Button key="all-slots" label="All slots" onPress={() => openPane($, 'All slots', SLOTS_PANE, SLOTS_TITLE)} />
+        </Box>
         {projects.map(p => {
           const mine = slots.filter(s => s.project === p)
-          const usable = mine.filter(s => s.status !== 'unused')
-          const free = mine.filter(s => s.status === 'free' || s.status === 'unused').length
+          const count = (st: SlotView['status']) => mine.filter(s => s.status === st).length
+          const free = count('free') + count('unused')
+          const parts = [`${free} of ${mine.length} free`, count('busy') && `${count('busy')} busy`, count('held') && `${count('held')} held`, count('stale') && `${count('stale')} stuck`].filter(Boolean)
           return (
-            <Box key={`slots-${p}`} flexDirection="column">
-              <Box flexDirection="row" justifyContent="space-between">
-                <Text bold>{p}</Text>
-                <Text dimColor size="caption">{free} of {mine.length} free</Text>
-              </Box>
-              {mine.map(s => (
-                <Box key={`slot-${p}-${s.slot}`} flexDirection="column">
-                  <Box flexDirection="row" justifyContent="space-between">
-                    <Text size="caption">{s.slot}{s.task ? ` · ${s.task}` : ''}{s.stage ? ` · ${s.stage}` : ''}</Text>
-                    <Text size="caption" color={SLOT_COLOR[s.status]} dimColor={s.status === 'unused'}>{SLOT_LABEL[s.status]}</Text>
-                  </Box>
-                  {(s.branch || s.claimedAt) && (
-                    <Text dimColor size="caption" wrap="truncate-end">
-                      {[s.branch, s.claimedAt ? ageText(s.claimedAt, now) : ''].filter(Boolean).join(' · ')}
-                    </Text>
-                  )}
-                  {s.note && <Text dimColor={s.status !== 'stale'} color={s.status === 'stale' ? 'error' : undefined} size="caption" wrap="wrap">{s.note}</Text>}
-                </Box>
-              ))}
-              {usable.length === 0 && <Text dimColor size="caption">No slots created yet.</Text>}
+            <Box key={`slots-${p}`} flexDirection="row" justifyContent="space-between">
+              <Text size="caption" bold>{p}</Text>
+              <Text size="caption" color={count('stale') ? 'error' : undefined} dimColor={!count('stale')}>{parts.join(' · ')}</Text>
             </Box>
           )
         })}
