@@ -24,7 +24,7 @@ Journal helper: `node "$E/skills/run/lib/journal.js" set <path> <json-or-string>
 ## Scheduled tasks (`task.json` has `scheduled: true`)
 
 The scheduler started this run from a Jira ticket carrying the scheduler label
-(`scheduler.label`, default `scheduled`), with no plan gate. Keep the labels
+(`scheduler_label` in `task.json`, else `scheduler.label`, default `scheduled`), with no plan gate. Keep the labels
 honest, through the `jira-adapter` `tracker.label` binding, reading the ticket's
 current labels first and changing only these (never drop other labels):
 

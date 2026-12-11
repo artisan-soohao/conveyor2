@@ -40,6 +40,12 @@ capability's suffix matches more than one connected tool, that is a park with
 a clear reason ("ambiguous binding for tracker.X — N tools match"), not a
 guess at which one is meant.
 
+**Several Atlassian connectors, one project.** When `tracker.site` is set in the
+config and a suffix matches more than one tool, call each candidate's
+`getAccessibleAtlassianResources` (or equivalent) and keep the one whose sites
+include `tracker.site`. Only if exactly one matches is the binding resolved;
+otherwise it is still a park.
+
 ## Amending one comment instead of appending many
 
 The progress comment is a single comment, edited in place, identified by the

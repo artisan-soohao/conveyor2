@@ -8,7 +8,11 @@
  * at an opened PR into scm.pr.target. The run itself swaps the label
  * (scheduled -> conveyor-running -> conveyor-pr-open | conveyor-needs-help).
  *
- * State: ~/.conveyor2/scheduler.json { last_tick, picked: { KEY: ts } }.
+ * Groups (one Jira project, several repos): ~/.conveyor2/scheduler.yml, see
+ * the README. A ticket carries a routing label `<route_prefix><repo name>` and
+ * the run starts in that repo, which keeps its own .conveyor/config.yml.
+ *
+ * State: ~/.conveyor2/scheduler.json { last_tick, groups: { name: last_tick }, picked: { KEY: ts } }.
  * Several MCP servers (Code + Desktop) may be up: last_tick is claimed before
  * work, so only one polls per interval. CONVEYOR2_NO_SCHEDULER=1 disables it.
  */
@@ -19,6 +23,7 @@ const config = require('../engine/lib/config');
 const runs = require('./runs');
 
 const { home } = require('../engine/lib/common');
+const { resolveYaml } = require('../engine/lib/yaml');
 const STATE_FILE = () => path.join(home(), 'scheduler.json');
 const DONE_LABELS = ['conveyor-running', 'conveyor-pr-open', 'conveyor-needs-help'];
 const REPICK_MS = 24 * 3600 * 1000;
@@ -33,13 +38,14 @@ function buildJql(sc) {
   return `${parts.join(' AND ')} ORDER BY priority DESC, created ASC`;
 }
 
-/* Ask Jira for candidate keys. Read-only by instruction and by tool denylist. */
-function findCandidates(repo, sc) {
+/* Ask Jira for candidate tickets (key + labels). Read-only by instruction and by tool denylist. */
+function findCandidates(repo, sc, site) {
   return new Promise(resolve => {
     const claude = runs.claudeBin();
     if (!claude) return resolve({ error: 'claude CLI not found' });
     const prompt = `Use the Jira search tool (the tool whose name ends in searchJiraIssuesUsingJql) to run exactly this JQL: ${buildJql(sc)}\n` +
-      'Return at most 20 issues. Reply with ONLY a JSON array of the issue keys, for example ["KB-1","KB-2"], or [] if none. ' +
+      (site ? `Several Atlassian connectors may be connected. Use the one whose accessible resources include the site ${site}; check with the tool ending in getAccessibleAtlassianResources before searching.\n` : '') +
+      'Return at most 20 issues. Reply with ONLY a JSON array with one object per issue: {"key":"KB-1","labels":["a","b"]}, or [] if none. ' +
       'This is read-only: do not edit, comment on or transition anything, and do not use any other tool. If you cannot reach Jira, reply with exactly: ERROR <reason>';
     const IS_WIN = process.platform === 'win32';
     let cmd = claude, args = ['--permission-mode', 'bypassPermissions', '--disallowedTools', 'Bash,Edit,Write,NotebookEdit', '-p', prompt];
@@ -52,45 +58,84 @@ function findCandidates(repo, sc) {
     const timer = setTimeout(() => { try { child.kill(); } catch { } finish({ error: 'Jira search timed out' }); }, FIND_TIMEOUT_MS);
     child.stdout.on('data', d => { out += d; });
     child.on('error', e => finish({ error: e.message }));
-    child.on('close', () => finish(parseKeys(out)));
+    child.on('close', () => finish(parseTickets(out)));
   });
 }
 
-function parseKeys(text) {
+/* Accepts ["KB-1"] or [{"key":"KB-1","labels":[...]}]. */
+function parseTickets(text) {
   const t = String(text || '');
-  const m = /\[[^\]]*\]/.exec(t);
-  if (m) { try { const a = JSON.parse(m[0]); if (Array.isArray(a)) return { keys: a.map(String).filter(k => runs.KEY_RE.test(k)) }; } catch { } }
+  const m = /\[[\s\S]*\]/.exec(t);
+  if (m) {
+    try {
+      const a = JSON.parse(m[0]);
+      if (Array.isArray(a)) {
+        const tickets = a.map(x => typeof x === 'string' ? { key: x, labels: [] } : { key: String(x && x.key), labels: Array.isArray(x && x.labels) ? x.labels.map(String) : [] })
+          .filter(x => runs.KEY_RE.test(x.key));
+        return { tickets, keys: tickets.map(x => x.key) };
+      }
+    } catch { }
+  }
   return { error: (/ERROR\s+(.*)/.exec(t) || [])[1] || 'could not read a list of tickets from the Jira search' };
 }
+const parseKeys = parseTickets;
 
-/* One poll. `find` is injectable for tests. Returns { picked, skipped, error }. */
-async function tick(repo, { find = findCandidates, force = false, now = Date.now() } = {}) {
-  const cfg = config.load(repo);
-  const sc = cfg.scheduler;
-  if (!sc.enabled) return { picked: [], skipped: [], error: 'scheduler is not enabled in .conveyor/config.yml' };
-  const problems = config.problems(cfg);
-  if (problems.length) return { picked: [], skipped: [], error: problems.join('; ') };
+/* Which repo does each ticket go to? Label `<route_prefix><repo name>`. Pure. */
+function route(tickets, group) {
+  const prefix = group.route_prefix || 'repo-';
+  const repos = group.repos || {};
+  const routed = [], unrouted = [];
+  for (const t of tickets) {
+    const names = (t.labels || []).filter(l => l.startsWith(prefix)).map(l => l.slice(prefix.length));
+    if (names.length === 0) { unrouted.push({ key: t.key, reason: `no ${prefix}<repo> label` }); continue; }
+    if (names.length > 1) { unrouted.push({ key: t.key, reason: `more than one repo label (${names.join(', ')})` }); continue; }
+    if (!repos[names[0]]) { unrouted.push({ key: t.key, reason: `unknown repo "${names[0]}" (known: ${Object.keys(repos).join(', ')})` }); continue; }
+    routed.push({ key: t.key, name: names[0], repo: repos[names[0]] });
+  }
+  return { routed, unrouted };
+}
 
+/* ~/.conveyor2/scheduler.yml -> { groupName: group }. Missing or broken file = no groups. */
+function loadGroups() {
+  try {
+    const y = resolveYaml(fs.readFileSync(path.join(home(), 'scheduler.yml'), 'utf8')) || {};
+    const out = {};
+    for (const [name, g] of Object.entries(y.groups || {})) {
+      if (!g || !g.repos || g.enabled === false) continue;
+      const repos = {};
+      for (const [n, p] of Object.entries(g.repos)) repos[n] = require('../engine/lib/common').expand(String(p));
+      out[name] = { label: 'scheduled', status: 'To Do', interval_min: 15, max_parallel: 3, route_prefix: 'repo-', ...g, repos };
+    }
+    return out;
+  } catch { return {}; }
+}
+
+/* One poll of one scheduler (a repo's own, or a group). `find` is injectable for tests. */
+async function poll({ stateKey, sc, site, cwd, repoPaths, target, find, force, now }) {
   const state = readState();
-  if (!force && state.last_tick && now - state.last_tick < sc.interval_min * 60000 * 0.8) return { picked: [], skipped: [], error: null, throttled: true };
-  state.last_tick = now; writeState(state);   // claimed before the slow part
+  const last = stateKey ? (state.groups || {})[stateKey] : state.last_tick;
+  if (!force && last && now - last < sc.interval_min * 60000 * 0.8) return { picked: [], skipped: [], error: null, throttled: true };
+  if (stateKey) { state.groups = state.groups || {}; state.groups[stateKey] = now; } else state.last_tick = now;
+  writeState(state);   // claimed before the slow part
 
-  const active = runs.allRuns().map(runs.current).filter(r => r.repo === cfg.project.repo && (r.state === 'running' || r.state === 'starting'));
+  const roots = new Set(repoPaths.map(p => path.resolve(p).toLowerCase()));
+  const active = runs.allRuns().map(runs.current).filter(r => roots.has(path.resolve(r.repo).toLowerCase()) && (r.state === 'running' || r.state === 'starting'));
   const room = sc.max_parallel - active.length;
   if (room <= 0) return { picked: [], skipped: [], error: null, full: true };
 
-  const found = await find(repo, sc);
+  const found = await find(cwd, sc, site);
   if (found.error) return { picked: [], skipped: [], error: found.error };
 
-  const picked = [], skipped = [];
+  const { routed, unrouted } = target(found.tickets || (found.keys || []).map(k => ({ key: k, labels: [] })));
+  const picked = [], skipped = unrouted.map(u => `${u.key} (${u.reason})`);
   const st = readState(); st.picked = st.picked || {};
-  for (const key of found.keys) {
-    if (picked.length >= room) { skipped.push(`${key} (waiting for a free run)`); continue; }
-    if (st.picked[key] && now - st.picked[key] < REPICK_MS) { skipped.push(`${key} (already picked in the last 24h)`); continue; }
+  for (const t of routed) {
+    if (picked.length >= room) { skipped.push(`${t.key} (waiting for a free run)`); continue; }
+    if (st.picked[t.key] && now - st.picked[t.key] < REPICK_MS) { skipped.push(`${t.key} (already picked in the last 24h)`); continue; }
     try {
-      runs.start({ repo, task: key, scheduled: true });
-      st.picked[key] = now; picked.push(key);
-    } catch (e) { skipped.push(`${key} (${String(e.message).split('\n')[0]})`); }
+      runs.start({ repo: t.repo, task: t.key, scheduled: { label: sc.label } });
+      st.picked[t.key] = now; picked.push(t.name ? `${t.key} -> ${t.name}` : t.key);
+    } catch (e) { skipped.push(`${t.key} (${String(e.message).split('\n')[0]})`); }
   }
   for (const k of Object.keys(st.picked)) if (now - st.picked[k] > 7 * 86400000) delete st.picked[k];
   writeState(st);
@@ -98,15 +143,43 @@ async function tick(repo, { find = findCandidates, force = false, now = Date.now
   return { picked, skipped, error: null };
 }
 
-/* Starts polling in this MCP server. Quiet and harmless when not configured. */
+/* A repo's own scheduler (scheduler: in its .conveyor/config.yml). */
+async function tick(repo, { find = findCandidates, force = false, now = Date.now() } = {}) {
+  const cfg = config.load(repo);
+  const sc = cfg.scheduler;
+  if (!sc.enabled) return { picked: [], skipped: [], error: 'scheduler is not enabled in .conveyor/config.yml' };
+  const problems = config.problems(cfg);
+  if (problems.length) return { picked: [], skipped: [], error: problems.join('; ') };
+  return poll({ stateKey: null, sc, site: cfg.tracker.site, cwd: repo, repoPaths: [cfg.project.repo], find, force, now,
+    target: tickets => ({ routed: tickets.map(t => ({ key: t.key, repo })), unrouted: [] }) });
+}
+
+/* A group: one Jira project, several repos. */
+async function tickGroup(name, group, { find = findCandidates, force = false, now = Date.now() } = {}) {
+  const first = Object.values(group.repos)[0];
+  return poll({ stateKey: name, sc: group, site: group.site, cwd: first, repoPaths: Object.values(group.repos), find, force, now,
+    target: tickets => route(tickets, group) });
+}
+
+/* Everything configured, once. Used by conveyor_poll. */
+async function pollAll(resolveRepo, opts = {}) {
+  const out = [];
+  let repo = null, cfg = null;
+  try { repo = resolveRepo(); cfg = config.load(repo); } catch { }
+  if (cfg && cfg.scheduler.enabled) out.push(['this project', await tick(repo, opts)]);
+  for (const [name, g] of Object.entries(loadGroups())) out.push([name, await tickGroup(name, g, opts)]);
+  return out;
+}
+
+/* Starts polling in this MCP server. Quiet and harmless when nothing is configured. */
 function startLoop(resolveRepo) {
   if (process.env.CONVEYOR2_NO_SCHEDULER === '1') return;
-  let repo = null, cfg = null;
-  try { repo = resolveRepo(); cfg = config.load(repo); } catch { return; }
-  if (!cfg.scheduler.enabled) return;
-  const run = () => { tick(repo).catch(() => { }); };
+  const run = () => { pollAll(resolveRepo).catch(() => { }); };
+  let every = 15;
+  try { const c = config.load(resolveRepo()); if (c.scheduler.enabled) every = Math.min(every, c.scheduler.interval_min); } catch { }
+  for (const g of Object.values(loadGroups())) every = Math.min(every, g.interval_min);
   setTimeout(run, 30 * 1000).unref();
-  setInterval(run, Math.max(5, cfg.scheduler.interval_min) * 60000 * 0.5).unref();   // tick() throttles; checking twice per interval keeps drift small
+  setInterval(run, Math.max(5, every) * 60000 * 0.5).unref();   // poll() throttles per scheduler; checking twice per interval keeps drift small
 }
 
 function describe(r) {
@@ -118,4 +191,4 @@ function describe(r) {
   return out.join('\n');
 }
 
-module.exports = { tick, startLoop, buildJql, parseKeys, describe, DONE_LABELS };
+module.exports = { tick, tickGroup, pollAll, startLoop, buildJql, parseKeys, parseTickets, route, loadGroups, describe, DONE_LABELS };

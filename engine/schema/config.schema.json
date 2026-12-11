@@ -31,6 +31,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "site": { "type": "string", "description": "Jira site this project's tickets live on (e.g. mycompany.atlassian.net). Needed when more than one Atlassian connector is connected, so Conveyor uses the right one." },
         "provider": { "enum": ["none", "jira"], "default": "none",
           "description": "none: tasks are given as text. jira: tasks may be given as issue keys." },
         "states": {

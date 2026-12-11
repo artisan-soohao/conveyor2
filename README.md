@@ -151,3 +151,24 @@ scheduler:
 ```
 
 The run swaps the label `scheduled` to `conveyor-running`, then `conveyor-pr-open` or `conveyor-needs-help`. To re-queue a ticket, put `scheduled` back. `conveyor_poll` runs one poll now; `CONVEYOR2_NO_SCHEDULER=1` switches it off.
+
+### One Jira project, several repos (scheduler group)
+
+Put this in `~/.conveyor2/scheduler.yml` (one file for the machine). Each repo still has its own `.conveyor/config.yml` (base branch, tests, `tracker.provider: jira`, and `tracker.site` when more than one Atlassian connector is connected).
+
+```yaml
+groups:
+  tealive:
+    site: mycompany.atlassian.net   # which Atlassian connector to use
+    jql: "project = TL"
+    label: scheduled
+    status: "To Do"
+    interval_min: 15
+    max_parallel: 3                 # across all repos in the group
+    route_prefix: "repo-"           # a ticket also needs the label repo-<name>
+    repos:
+      tealive-backend: C:/Users/me/Herd/tealive-backend
+      ordering-tealive-be: C:/Users/me/Herd/ordering-tealive-be
+```
+
+A ticket labelled `scheduled` and `repo-tealive-backend` runs in `tealive-backend`. A ticket with no repo label, an unknown one, or two is skipped and listed by `conveyor_poll`. One ticket is one repo and one PR.

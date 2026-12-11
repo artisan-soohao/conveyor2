@@ -60,8 +60,9 @@ const TOOLS = [
   },
   {
     name: 'conveyor_poll',
-    description: 'Run the scheduler once now: pick up Jira tickets with the scheduler label in the configured status (default To Do) and start a run for each, up to scheduler.max_parallel. ' +
-      'The scheduler also does this by itself every scheduler.interval_min while Claude is open, when scheduler.enabled is true in .conveyor/config.yml.',
+    description: 'Run every configured scheduler once now: this project\'s (scheduler.enabled in .conveyor/config.yml) and any groups in ~/.conveyor2/scheduler.yml. ' +
+      'Each picks up Jira tickets with the scheduler label in the configured status (default To Do) and starts a run for each, up to max_parallel. ' +
+      'They also run by themselves every interval_min while Claude is open.',
     inputSchema: { type: 'object', properties: { repo: { type: 'string' } } },
   },
   {
@@ -161,8 +162,8 @@ const handlers = {
     return `Plan approved. ${r.key} continues in the background as run ${r.id}.`;
   },
   conveyor_poll({ repo }) {
-    const root = resolveRepo(repo);
-    scheduler.tick(root, { force: true }).catch(() => { });
+    if (repo) resolveRepo(repo);
+    scheduler.pollAll(() => resolveRepo(repo), { force: true }).catch(() => { });
     return 'Polling Jira for scheduled tickets in the background (about a minute). New runs show up in conveyor_status and a desktop notification.';
   },
   conveyor_init({ repo, overwrite, answers }) {
@@ -200,7 +201,7 @@ function handle(msg) {
           'When the user names several tickets in one message, call conveyor_start once per ticket, in parallel: every ticket gets its own background session ' +
           '(own slot, branch and PR; one agent carries it from implement to tests, and a separate independent reviewer agent reviews it). Never fold several tickets into one run, and do not implement them in this chat. ' +
           'If there are more tickets than free slots, the extra runs end as blocked (all slots busy): tell the user which, and start them once a slot frees. ' +
-          'If scheduler.enabled is set in the project config, Conveyor also picks up labelled To Do Jira tickets by itself (conveyor_poll runs that once now). ' +
+          'If scheduler.enabled is set in the project config or a group is set in ~/.conveyor2/scheduler.yml, Conveyor also picks up labelled To Do Jira tickets by itself (conveyor_poll runs that once now). ' +
           'A project needs a .conveyor/config.yml first (conveyor_init). Runs report back by desktop notification; conveyor_status shows progress.',
       });
     case 'ping': return reply({});

@@ -224,7 +224,18 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     check(cfgm.problems(cfgm.withDefaults({ ...base, scheduler: { enabled: true } }, repo)).some(p => /tracker.provider: jira/.test(p)), 'scheduler needs the Jira tracker');
     check(cfgm.problems(cfgm.withDefaults({ ...base, tracker: { provider: 'jira' }, scheduler: { enabled: true, max_parallel: 9 }, workspace: { slots: { count: 3 } } }, repo)).some(p => /more than workspace.slots.count/.test(p)), 'max_parallel cannot exceed the slot count');
     check(cfgm.problems(cfgm.withDefaults({ ...base, tracker: { provider: 'jira' }, scheduler: { enabled: true } }, repo)).length === 0, 'a valid scheduler config has no problems');
+    const tk = sch.parseTickets('[{"key":"TL-1","labels":["scheduled","repo-api"]},{"key":"TL-2","labels":["scheduled"]},{"key":"TL-3","labels":["repo-nope"]},{"key":"TL-4","labels":["repo-api","repo-web"]},"TL-5"]');
+    const grp = { route_prefix: 'repo-', repos: { api: '/r/api', web: '/r/web' } };
+    const rt = sch.route(tk.tickets, grp);
+    check(rt.routed.length === 1 && rt.routed[0].key === 'TL-1' && rt.routed[0].repo === '/r/api', 'a ticket goes to the repo named by its routing label', JSON.stringify(rt));
+    check(rt.unrouted.length === 4 && /no repo-<repo> label/.test(rt.unrouted[0].reason) && /unknown repo "nope"/.test(rt.unrouted[1].reason) && /more than one/.test(rt.unrouted[2].reason), 'tickets with no, unknown or two repo labels are skipped with a reason', JSON.stringify(rt.unrouted));
+    fs.mkdirSync(HOME, { recursive: true });
+    fs.writeFileSync(path.join(HOME, 'scheduler.yml'), 'groups:\n  tealive:\n    jql: "project = TL"\n    site: x.atlassian.net\n    repos:\n      api: /r/api\n      web: /r/web\n  off:\n    enabled: false\n    repos:\n      a: /r/a\n');
     process.env.CONVEYOR2_HOME = HOME;
+    const gs = sch.loadGroups();
+    check(Object.keys(gs).join() === 'tealive' && gs.tealive.max_parallel === 3 && gs.tealive.interval_min === 15 && gs.tealive.status === 'To Do' && Object.keys(gs.tealive.repos).length === 2, 'a group is read from scheduler.yml with defaults; disabled groups are ignored', JSON.stringify(gs));
+    fs.unlinkSync(path.join(HOME, 'scheduler.yml'));
+
     const res = await sch.tick(repo, { find: async () => ({ keys: ['KB-1'] }) });
     check(/not enabled/.test(res.error || ''), 'tick does nothing while the scheduler is off', JSON.stringify(res));
   }

@@ -102,7 +102,7 @@ function start({ repo, task, resumeOf, scheduled }) {
   const dir = path.join(cfg.store.runs, id);
   fs.mkdirSync(dir, { recursive: true });
   writeJson(path.join(dir, 'resolved-config.json'), cfg);
-  writeJson(path.join(dir, 'task.json'), { key, text, branch, resume, resume_of: resumeOf ? resumeOf.id : null, scheduled: !!scheduled });
+  writeJson(path.join(dir, 'task.json'), { key, text, branch, resume, resume_of: resumeOf ? resumeOf.id : null, scheduled: !!scheduled, scheduler_label: scheduled && scheduled.label ? scheduled.label : (scheduled ? cfg.scheduler.label : null) });
   writeJson(path.join(dir, 'journal.json'), {});
   const run = {
     id, key, text, branch, repo: cfg.project.repo, project: cfg.project.slug,
