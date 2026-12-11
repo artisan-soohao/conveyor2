@@ -30,7 +30,16 @@ if (!run) { process.stderr.write(`launcher: no run.json in ${runDir}\n`); proces
 const cfg = readJson(path.join(runDir, 'resolved-config.json'), {});
 const update = patch => writeJson(runFile, { ...readJson(runFile, run), ...patch });
 
-update({ state: 'running', launcher_pid: process.pid });
+// launcher_started_at lets readers tell this process from a later one given the same pid (runs.runAlive).
+update({ state: 'running', launcher_pid: process.pid, launcher_started_at: new Date(Date.now() - process.uptime() * 1000).toISOString() });
+
+// A heartbeat for readers that cannot check a pid (the read-only panel): its
+// mtime says this launcher was alive then. Kept out of run.json so it never
+// races the other writers of that file.
+const HEARTBEAT = path.join(runDir, 'launcher.alive');
+const beat = () => { try { fs.writeFileSync(HEARTBEAT, new Date().toISOString()); } catch { } };
+beat();
+const heartbeat = setInterval(beat, 30000);
 
 const PROMPT = `Run the Conveyor 2 task in the run dir (${runDir}) using the conveyor2 run skill. ` +
   'Follow that skill exactly, from the launch check to recording the outcome.';
@@ -101,6 +110,7 @@ function finish(code, err) {
   if (finished) return;
   finished = true;
   clearTimeout(timer);
+  clearInterval(heartbeat);
   const j = readJson(path.join(runDir, 'journal.json'), {});
   let outcome = j.outcome || null;
   // Stopped by a usage/rate limit: interrupted, with the time it resets, so the

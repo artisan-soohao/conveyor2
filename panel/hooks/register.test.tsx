@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { slotStatus } from './register'
+import { HEARTBEAT_STALE_MS, lostReason, slotStatus } from './register'
 
 const PANE = {
   plugin: 'conveyor-panel',
@@ -29,15 +29,22 @@ const FILES: Record<string, string> = {
   [`${P}/run-b/claude.log`]: '',
   [`${P}/run-c/run.json`]: JSON.stringify({ id: 'run-c', key: 'KB-700', branch: 'agmo/kb-700', repo: 'C:/repo', state: 'finished', started_at: '2026-12-08T03:00:00Z', finished_at: '2026-12-08T04:00:00Z', outcome: { status: 'env_failed', summary: 'vendor copy timed out' } }),
 }
+// run-a's launcher is alive (fresh heartbeat). run-d's was killed: still `running` in run.json, heartbeat long stale.
+FILES[`${P}/run-a/launcher.alive`] = 'x'
+FILES[`${P}/run-d/run.json`] = JSON.stringify({ id: 'run-d', key: 'KB-418', branch: 'agmo/kb-418', repo: 'C:/repo', state: 'running', launcher_pid: 29760, started_at: '2026-12-07T14:40:16Z' })
+FILES[`${P}/run-d/journal.json`] = JSON.stringify({ stage: 'REVIEW', workspace: { slot: 'slot-4' } })
+FILES[`${P}/run-d/launcher.alive`] = 'x'
+const MTIME: Record<string, () => number> = { [`${P}/run-a/launcher.alive`]: () => Date.now(), [`${P}/run-d/launcher.alive`]: () => Date.parse('2026-12-07T15:10:00Z') }
 const SL = 'C:/Users/me/.conveyor2/slots/shop-1'
 FILES[`${P}/run-c/resolved-config.json`] = JSON.stringify({ workspace: { slots: { count: 4 } } })
 FILES[`${SL}/state.json`] = JSON.stringify({ slots: {
   'slot-1': { status: 'claimed', task: 'KB-783', branch: 'agmo/kb-783', run_dir: `${P}/run-a`, claimed_at: '2026-12-09T04:05:00Z' },
   'slot-2': { status: 'claimed', task: 'KB-900', branch: 'agmo/kb-900', run_dir: `${P}/run-b`, claimed_at: '2026-12-09T03:01:00Z' },
   'slot-3': { status: 'claimed', task: 'KB-700', branch: 'agmo/kb-700', run_dir: `${P}/run-c`, claimed_at: '2026-12-08T03:01:00Z' },
-  'slot-4': { status: 'free', last_task: 'KB-1' },
+  'slot-4': { status: 'claimed', task: 'KB-418', branch: 'agmo/kb-418', run_dir: `${P}/run-d`, claimed_at: '2026-12-07T14:41:00Z' },
+  'slot-5': { status: 'free', last_task: 'KB-1' },
 } })
-const DIRS: Record<string, string[]> = { [ROOT]: ['shop-1'], [P]: ['run-a', 'run-b', 'run-c', 'tickets'], 'C:/Users/me/.conveyor2/slots': ['shop-1'] }
+const DIRS: Record<string, string[]> = { [ROOT]: ['shop-1'], [P]: ['run-a', 'run-b', 'run-c', 'run-d', 'tickets'], 'C:/Users/me/.conveyor2/slots': ['shop-1'] }
 
 const norm = (p: string) => p.replace(/\\/g, '/')
 
@@ -52,7 +59,11 @@ function fakeDisk(on: any, approved: string[] = [], uiOpen: (...a: any[]) => any
     const text = FILES[norm(e.path)] ?? ''
     return { value: e.offset !== undefined ? text.slice(e.offset, e.offset + (e.length ?? text.length)) : text }
   })
-  on('fs.stat', (_: any, e: any) => ({ value: { kind: 'file', size: (FILES[norm(e.path)] || '').length, mtimeMs: 0, isLink: false, version: 1 } }))
+  on('fs.stat', (_: any, e: any) => {
+    if (!(norm(e.path) in FILES)) throw new Error('ENOENT')
+    const m = MTIME[norm(e.path)]
+    return { value: { kind: 'file', size: (FILES[norm(e.path)] || '').length, mtimeMs: m ? m() : 0, isLink: false, version: 1 } }
+  })
   on('command.register', () => ({ value: { command: 'conveyor' } }))
   on('ui.open', uiOpen)
   on('clock.every', () => ({ value: undefined }))
@@ -89,7 +100,7 @@ test('the runs pane sums up each project\'s slots in one line', async ($, on) =>
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Text', text: /^repo$/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: /1 of 4 free · 1 busy · 1 held · 1 stuck/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /1 of 5 free · 1 busy · 1 held · 2 stuck/ })).toBeTruthy()
   expect(await ui.find({ type: 'Button', text: /^All slots$/ } as any)).toBeTruthy()
   await ui.unmount()
 })
@@ -100,9 +111,9 @@ test('/conveyor-slots opens a pane with every slot of every project', async ($, 
   await $.command.run({ command: 'conveyor-slots', args: '' } as any)
 
   const ui = await $.ui.mount({ ...PANE, requestId: 'conveyor-slots', props: { ...PANE.props, title: 'Conveyor slots' }, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /1 project · 1 of 4 slots free/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /1 project · 1 of 5 slots free/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /^repo$/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: /1 of 4 free/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /1 of 5 free/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /slot-1 · KB-783 · IMPLEMENT/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /^Busy$/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /^Held$/ })).toBeTruthy()
@@ -118,6 +129,38 @@ test('slotStatus tells busy, held and stuck slots apart', async () => {
   expect(slotStatus({ status: 'claimed' }, { state: 'finished', outcome: { status: 'waiting_plan_approval' } }).status).toBe('held')
   expect(slotStatus({ status: 'claimed' }, { state: 'interrupted' }).status).toBe('stale')
   expect(slotStatus({ status: 'claimed' }, null).status).toBe('stale')
+})
+
+test('lostReason: a run whose launcher stopped reporting is over; a live or recent one is not', async () => {
+  const now = Date.parse('2026-12-12T02:00:00Z')
+  const run = { state: 'running', started_at: '2026-12-12T01:00:00Z' }
+  expect(lostReason(run, now - 30000, 120, now)).toBe(null)
+  expect(lostReason(run, now - HEARTBEAT_STALE_MS - 1000, 120, now)).toMatch(/launcher stopped .* without recording an outcome/)
+  expect(lostReason({ ...run, state: 'finished' }, now - 86400000, 120, now)).toBe(null)
+  // launched before heartbeats: only past its hard limit (plus a margin) is it certainly over
+  expect(lostReason(run, null, 120, now)).toBe(null)
+  expect(lostReason({ ...run, started_at: '2026-12-11T14:40:16Z' }, null, 120, now)).toMatch(/Past its 120-minute limit/)
+})
+
+test('a run whose launcher died shows as interrupted at its last stage, and its slot as stuck, not busy', async ($, on) => {
+  const writes: string[] = []
+  fakeDisk(on, writes)
+  on('fs.write', (_: any, e: any) => { writes.push(e.path); return { value: undefined } })
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'conveyor', args: '' } as any)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect((await ui.find({ type: 'Text', text: /^KB-783/ }))?.text).toBe('KB-783')
+  expect(await ui.find({ type: 'Text', text: /launcher stopped .* without recording an outcome/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /▸ Review/ })).toBeFalsy()
+  await ui.unmount()
+
+  await $.command.run({ command: 'conveyor-slots', args: '' } as any)
+  const slots = await $.ui.mount({ ...PANE, requestId: 'conveyor-slots', props: { ...PANE.props, title: 'Conveyor slots' }, surface: 'desktop' })
+  expect(await slots.find({ type: 'Text', text: /slot-4 · KB-418 · IMPLEMENT|slot-4 · KB-418 · REVIEW/ })).toBeFalsy()
+  expect(await slots.find({ type: 'Text', text: /was interrupted \(interrupted\) but the slot was not released/ })).toBeTruthy()
+  await slots.unmount()
+  expect(writes).toEqual([])
 })
 
 test('the pane is read-only: a waiting plan can be read, not approved, and nothing is written', async ($, on) => {

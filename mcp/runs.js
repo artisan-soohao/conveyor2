@@ -37,6 +37,102 @@ function pidAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
 
+/*
+ * When a live process started (ms since the epoch), or null when that cannot be
+ * read. Cached for a minute: on Windows it costs a PowerShell call.
+ */
+const startCache = new Map();
+function processStartedAt(pid) {
+  const hit = startCache.get(pid);
+  if (hit && Date.now() - hit.at < 60000) return hit.value;
+  let value = null;
+  try {
+    const { spawnSync } = require('child_process');
+    const res = IS_WIN
+      ? spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command',
+        `$p = Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue; if ($p) { $p.StartTime.ToUniversalTime().ToString('o') }`],
+      { encoding: 'utf8', windowsHide: true, timeout: 15000 })
+      : spawnSync('ps', ['-o', 'lstart=', '-p', String(Number(pid))], { encoding: 'utf8', timeout: 15000, env: { ...process.env, LC_ALL: 'C' } });
+    const t = Date.parse(String(res.stdout || '').trim());
+    if (Number.isFinite(t)) value = t;
+  } catch { }
+  startCache.set(pid, { at: Date.now(), value });
+  return value;
+}
+
+/*
+ * Is a process the run recorded (launcher or claude) still that process? A
+ * dead pid is not; a live one is, unless its start time shows Windows (or any
+ * OS) gave the pid to a newer process. The expected start is the launcher's
+ * recorded launcher_started_at (to the second), or for runs recorded before
+ * that, the run's started_at (the launcher and claude start within moments of
+ * it). When the start time cannot be read, a live pid counts as alive: a run
+ * is never called dead while its pid may still be it.
+ */
+const START_SLACK_MS = 15000, LATE_START_MS = 120000;
+function ownProcessAlive(pid, expectedIso, { exact = false, startedAt = processStartedAt } = {}) {
+  if (!pidAlive(pid)) return false;
+  const expected = Date.parse(expectedIso || '');
+  if (!Number.isFinite(expected)) return true;
+  const got = startedAt(pid);
+  if (got == null) return true;
+  return exact ? Math.abs(got - expected) <= START_SLACK_MS : got >= expected - START_SLACK_MS && got <= expected + LATE_START_MS;
+}
+
+/* Is anything of the run still working? Its launcher, or the claude it started (a launcher killed alone leaves claude running). */
+function runAlive(r, opts = {}) {
+  const launcher = r.launcher_started_at
+    ? ownProcessAlive(r.launcher_pid, r.launcher_started_at, { ...opts, exact: true })
+    : ownProcessAlive(r.launcher_pid, r.started_at, opts);
+  if (launcher) return true;
+  return !!r.claude_pid && ownProcessAlive(r.claude_pid, r.launcher_started_at || r.started_at, opts);
+}
+
+/* A run recorded before its launcher wrote its pid gets this long to do so before it counts as lost. */
+const NO_PID_GRACE_MS = 5 * 60000;
+
+/*
+ * A run whose launcher died without recording an outcome (killed, app or
+ * machine restarted, crashed) would stay `running` forever. Write it back as
+ * interrupted, so conveyor_status, the scheduler, the start lock and the panel
+ * all see it ended, and conveyor_resume / autoResume can continue it from its
+ * last completed stage. Its slot is kept as it is: the work in it belongs to
+ * the run that resumes it, and the slot's own ownership checks decide later.
+ * Under the run folder's lock, re-reading run.json, so two MCP servers record
+ * it once. Returns the run as now recorded.
+ */
+function reapIfLost(r, { now = Date.now(), alive = runAlive } = {}) {
+  if (r.state !== 'running' && r.state !== 'starting') return r;
+  const lost = x => x.launcher_pid ? !alive(x) : now - Date.parse(x.started_at || 0) > NO_PID_GRACE_MS;
+  if (!lost(r)) return r;
+  const runFile = path.join(r.dir, 'run.json');
+  try {
+    return withLock(r.dir, () => {
+      const disk = readJson(runFile, null);
+      if (!disk || (disk.state !== 'running' && disk.state !== 'starting') || !lost(disk)) return disk ? { ...disk, dir: r.dir } : r;
+      const j = readJson(path.join(r.dir, 'journal.json'), {}) || {};
+      const at = new Date(now).toISOString();
+      const who = disk.launcher_pid ? `the launcher (pid ${disk.launcher_pid})` : 'the launcher';
+      let outcome = disk.outcome || j.outcome || null;
+      if (outcome) outcome = { ...outcome, launcher_note: `${who} stopped before recording this outcome; noticed ${at}` };
+      else outcome = {
+        status: 'interrupted', reason: 'launcher_died',
+        summary: `${who} stopped without reporting an outcome${j.stage ? ` (last stage: ${j.stage})` : ''}; noticed ${at}`,
+        pr_url: null,
+      };
+      const slot = disk.slot || (j.workspace && j.workspace.slot) || null;
+      const patch = {
+        state: outcome.status === 'interrupted' ? 'interrupted' : 'finished', finished_at: at, outcome, launcher_lost: true,
+        slot, slot_released: false,
+        slot_note: slot ? `kept ${slot} (${who} stopped without reporting: work may be in it)` : (disk.slot_note || null),
+      };
+      const next = { ...disk, ...patch };
+      writeJson(runFile, next);
+      return { ...next, dir: r.dir };
+    }, { timeoutMs: 5000 });
+  } catch { return r; }
+}
+
 /* Every run folder on this machine, newest first. */
 function allRuns() {
   const root = path.join(home(), 'runs');
@@ -62,9 +158,9 @@ function findRun(id) {
 
 /* Refresh a run's state from the live process and its journal. */
 function current(r) {
+  r = reapIfLost(r);
   const j = readJson(path.join(r.dir, 'journal.json'), {});
-  let state = r.state;
-  if ((state === 'running' || state === 'starting') && !pidAlive(r.launcher_pid)) state = r.outcome ? 'finished' : 'interrupted';
+  const state = r.state;
   const outcome = r.outcome || j.outcome || null;
   let active_at = null;
   for (const f of ['journal.json', 'claude.log']) { try { const m = fs.statSync(path.join(r.dir, f)).mtime.toISOString(); if (!active_at || m > active_at) active_at = m; } catch { } }
@@ -323,4 +419,4 @@ function lastReview(dir) {
 }
 
 module.exports = { ENGINE, KEY_RE, MAX_AUTO_RESUMES, claudeBin, claudeCommand, expireApprovals, allRuns, findRun, current, start, approvePlan, resume, autoResume,
-  whyNotResumable, latestFor, withLineage, logTail, lastReview, pidAlive };
+  whyNotResumable, latestFor, withLineage, logTail, lastReview, pidAlive, processStartedAt, ownProcessAlive, runAlive, reapIfLost };

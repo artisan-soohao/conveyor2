@@ -36,6 +36,54 @@ export const stepIndex = (stage: string | null): number =>
 
 export const isActive = (r: RunView) => r.state === 'running' || r.state === 'starting'
 
+/* The launcher touches launcher.alive every 30 s; this much silence means it is gone. */
+export const HEARTBEAT_STALE_MS = 3 * 60000
+/* A run with no heartbeat file (launched before heartbeats) is certainly over this long after its hard time limit. */
+export const NO_HEARTBEAT_GRACE_MIN = 30
+
+/*
+ * Why a run recorded as running is not: its launcher died without recording an
+ * outcome (killed, app or machine restarted). The pane cannot check a pid and
+ * writes nothing, so it goes by the launcher's heartbeat, or, for a run
+ * launched before heartbeats, by its hard time limit. conveyor_status records
+ * such a run as interrupted on disk. null while the run may still be working.
+ */
+export const lostReason = (
+  run: { state?: string; started_at?: string },
+  heartbeatMs: number | null,
+  limitMin: number,
+  now: number,
+): string | null => {
+  if (run.state !== 'running' && run.state !== 'starting') return null
+  if (heartbeatMs != null && heartbeatMs > 0) {
+    return now - heartbeatMs > HEARTBEAT_STALE_MS
+      ? `Its launcher stopped ${ageText(new Date(heartbeatMs).toISOString(), now) || 'a while'} ago without recording an outcome.`
+      : null
+  }
+  const started = Date.parse(run.started_at || '')
+  if (Number.isFinite(started) && now - started > (limitMin + NO_HEARTBEAT_GRACE_MIN) * 60000) {
+    return `Past its ${limitMin}-minute limit with no outcome recorded: its launcher is gone.`
+  }
+  return null
+}
+
+/* run.json as the pane shows it: a run whose launcher is gone reads as interrupted, never active. */
+async function seenRun($: any, dir: string, run: any): Promise<any> {
+  if (!run || (run.state !== 'running' && run.state !== 'starting')) return run
+  const beat = await $.fs.stat(`${dir}/launcher.alive`).then((st: any) => st && st.mtimeMs, () => null)
+  const cfg = await readJson($, `${dir}/resolved-config.json`)
+  const limit = cfg && cfg.runner && Number(cfg.runner.hard_timeout_minutes) > 0 ? Number(cfg.runner.hard_timeout_minutes) : 120
+  const why = lostReason(run, beat, limit, Date.now())
+  if (!why) return run
+  const journal = (await readJson($, `${dir}/journal.json`)) || {}
+  const recorded = run.outcome || journal.outcome
+  return {
+    ...run,
+    state: recorded && recorded.status !== 'interrupted' ? 'finished' : 'interrupted',
+    outcome: recorded ? { ...recorded, summary: `${recorded.summary || recorded.status} (${why})` } : { status: 'interrupted', reason: 'launcher_died', summary: why, pr_url: null },
+  }
+}
+
 export const ageText = (fromIso: string, toMs: number): string => {
   const ms = toMs - Date.parse(fromIso)
   if (!Number.isFinite(ms) || ms < 0) return ''
@@ -103,7 +151,7 @@ async function scan($: any): Promise<RunView[]> {
     const pdir = `${root}/${project.name}`
     for (const entry of await $.fs.list(pdir).catch(() => [])) {
       if (entry.kind !== 'dir') continue
-      const run = await readJson($, `${pdir}/${entry.name}/run.json`)
+      const run = await seenRun($, `${pdir}/${entry.name}`, await readJson($, `${pdir}/${entry.name}/run.json`))
       if (run && run.id) found.push({ dir: `${pdir}/${entry.name}`, run })
     }
   }
@@ -198,7 +246,7 @@ async function scanSlots($: any): Promise<SlotView[]> {
     for (const slot of names) {
       const e = slots[slot] || {}
       const runDir = e.run_dir ? fwd(e.run_dir) : null
-      const run = runDir ? await readJson($, `${runDir}/run.json`) : null
+      const run = runDir ? await seenRun($, runDir, await readJson($, `${runDir}/run.json`)) : null
       const journal = runDir ? await readJson($, `${runDir}/journal.json`) : null
       const { status, note } = slotStatus(e, run)
       out.push({

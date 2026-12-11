@@ -506,6 +506,70 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     fs.writeFileSync(cfgFile, goodCfg);
   }
 
+  console.log('\nlauncher died without reporting');
+  {
+    process.env.CONVEYOR2_HOME = HOME;
+    const runsm = require('../runs');
+    // Every launcher of the runs above recorded when it started, so a reused pid can be told apart.
+    const launched = runsm.allRuns().filter(x => x.launcher_pid);
+    check(launched.length && launched.every(x => x.launcher_started_at), 'the launcher records launcher_started_at', JSON.stringify(launched.map(x => [x.id, x.launcher_started_at])));
+    check(launched.every(x => fs.existsSync(path.join(x.dir, 'launcher.alive'))), 'the launcher keeps a heartbeat file for the panel');
+
+    // A pid that is certainly dead: a process that has exited.
+    const gone = spawn(process.execPath, ['-e', '0']);
+    await new Promise(res => gone.on('exit', res));
+    const deadPid = gone.pid;
+    const meStarted = new Date(Date.now() - process.uptime() * 1000).toISOString();
+    const pdir = path.join(HOME, 'runs', 'ghosts');
+    const ghost = (id, run, journal = {}) => {
+      const dir = path.join(pdir, id);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify({ id, key: `GH-${id.length}${id.charCodeAt(0)}`, repo, project: 'ghosts', started_at: meStarted, ...run }));
+      fs.writeFileSync(path.join(dir, 'journal.json'), JSON.stringify(journal));
+      return dir;
+    };
+    const disk = id => JSON.parse(fs.readFileSync(path.join(pdir, id, 'run.json'), 'utf8'));
+    const cur = id => runsm.current(runsm.findRun(id));
+
+    ghost('dead', { state: 'running', launcher_pid: deadPid, started_at: '2026-12-11T14:40:16Z', slot: null }, { stage: 'REVIEW', workspace: { slot: 'slot-1' } });
+    let v = cur('dead'), d = disk('dead');
+    check(v.state === 'interrupted' && v.stage === 'REVIEW', 'a running run whose launcher pid is dead reads as interrupted at its last stage', JSON.stringify(v));
+    check(d.state === 'interrupted' && d.finished_at && d.outcome.status === 'interrupted' && d.outcome.reason === 'launcher_died' &&
+      /launcher \(pid \d+\) stopped without reporting an outcome \(last stage: REVIEW\)/.test(d.outcome.summary), 'and is written back to run.json with finished_at and an outcome saying the launcher died', JSON.stringify(d));
+    check(d.slot === 'slot-1' && d.slot_released === false && /kept slot-1/.test(d.slot_note), 'its slot is kept, not freed (work may be in it)', JSON.stringify(d));
+    check(runsm.whyNotResumable(v, 'explicit') === null && runsm.whyNotResumable(v, 'start') === null, 'and it can be resumed from its last stage');
+    const before = fs.readFileSync(path.join(pdir, 'dead', 'run.json'), 'utf8');
+    cur('dead');
+    check(fs.readFileSync(path.join(pdir, 'dead', 'run.json'), 'utf8') === before, 'a second read changes nothing');
+
+    ghost('live', { state: 'running', launcher_pid: process.pid, launcher_started_at: meStarted });
+    check(cur('live').state === 'running' && disk('live').state === 'running', 'a run whose launcher pid is alive (same start time) stays running');
+    ghost('liveold', { state: 'running', launcher_pid: process.pid });
+    check(cur('liveold').state === 'running' && !disk('liveold').outcome, 'a run without launcher_started_at stays running while its pid started with it');
+
+    ghost('reused', { state: 'running', launcher_pid: process.pid, launcher_started_at: '2026-12-01T00:00:00Z' });
+    check(cur('reused').state === 'interrupted' && disk('reused').outcome.reason === 'launcher_died', 'a pid reused by a newer process (start time differs) does not keep the run alive');
+    ghost('reusedold', { state: 'running', launcher_pid: process.pid, started_at: '2026-12-01T00:00:00Z' });
+    check(cur('reusedold').state === 'interrupted', 'without launcher_started_at, a pid that started long after the run is a reused one');
+
+    ghost('claudeup', { state: 'running', launcher_pid: deadPid, claude_pid: process.pid });
+    check(cur('claudeup').state === 'running' && disk('claudeup').state === 'running', 'a dead launcher whose claude is still working is not marked interrupted');
+
+    ghost('shipped', { state: 'running', launcher_pid: deadPid }, { stage: 'SHIP', outcome: { status: 'pr_opened', summary: 'MR opened', pr_url: 'https://x/mr/1' } });
+    d = (cur('shipped'), disk('shipped'));
+    check(d.state === 'finished' && d.outcome.status === 'pr_opened' && d.outcome.pr_url && /stopped before recording/.test(d.outcome.launcher_note), 'an outcome the run itself recorded is kept (finished, not interrupted)', JSON.stringify(d));
+
+    ghost('newborn', { state: 'starting', started_at: new Date().toISOString() });
+    check(cur('newborn').state === 'starting', 'a run just started, before its launcher wrote a pid, is left alone');
+    ghost('stillborn', { state: 'starting', started_at: new Date(Date.now() - 10 * 60000).toISOString() });
+    check(cur('stillborn').state === 'interrupted', 'one with no launcher pid after minutes is interrupted');
+
+    r = await c.call('conveyor_status', {});
+    check(!/dead[\s\S]*REVIEW[\s\S]*running/.test(r.text) && runsm.allRuns().map(runsm.current).filter(x => x.state === 'running').every(x => ['live', 'liveold', 'claudeup'].includes(x.id)),
+      'conveyor_status and every reader see only the live runs as running', r.text);
+    fs.rmSync(pdir, { recursive: true, force: true });
+  }
+
   c.close();
   try { g(['worktree', 'prune'], repo); } catch { }
   await sleep(300);
