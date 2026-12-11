@@ -10,6 +10,8 @@ const { resolveYaml } = require('./yaml');
 const { home, expand, projectSlug, git } = require('./common');
 
 const CONFIG_REL = path.join('.conveyor', 'config.yml');
+/* auto: never stop for the plan. gated: always. by_complexity: only for a large/risky plan (skills/run/lib/plan-gate.js). */
+const APPROVALS = ['auto', 'gated', 'by_complexity'];
 
 function repoRoot(dir) {
   try { return path.resolve(git(['rev-parse', '--show-toplevel'], dir)); } catch { return null; }
@@ -54,7 +56,7 @@ function withDefaults(c, repo) {
   out.stages.review = { skill: null, max_fix_loops: 2, ...(out.stages.review || {}) };
   out.stages.test = { infra_signatures: [], ...(out.stages.test || {}) };
 
-  out.scheduler = { enabled: false, label: 'scheduled', status: 'To Do', interval_min: 15, max_parallel: 3, ...(out.scheduler || {}) };
+  out.scheduler = { enabled: false, label: 'scheduled', status: 'To Do', interval_min: 15, max_parallel: 3, plan_approval: 'by_complexity', ...(out.scheduler || {}) };
   out.autonomy = { push: 'auto', pr: 'auto', ...(out.autonomy || {}) };
   out.notify = { desktop: true, tracker_comment: true, ...(out.notify || {}) };
   out.limits = { stop_file: '.conveyor/STOP', ...(out.limits || {}) };
@@ -77,7 +79,11 @@ function problems(c) {
   if (c.scm && c.scm.pr && c.scm.pr.target && c.scm.protected.indexOf(c.scm.pr.target) < 0) {
     // PRs into a non-protected branch are allowed, just unusual enough to mention.
   }
+  if (!APPROVALS.includes(c.stages.plan.approval)) p.push(`stages.plan.approval must be ${APPROVALS.join(', ')}, not "${c.stages.plan.approval}"`);
+  const cx = c.stages.plan.complexity;
+  if (cx && cx.max_files !== undefined && !(Number.isInteger(cx.max_files) && cx.max_files >= 1)) p.push('stages.plan.complexity.max_files must be a whole number of at least 1');
   const sc = c.scheduler;
+  if (sc && !APPROVALS.includes(sc.plan_approval)) p.push(`scheduler.plan_approval must be ${APPROVALS.join(', ')}, not "${sc.plan_approval}"`);
   if (sc && sc.enabled) {
     if (c.tracker.provider !== 'jira') p.push('scheduler.enabled needs tracker.provider: jira');
     if (!sc.label || /\s/.test(sc.label)) p.push('scheduler.label must be a single Jira label with no spaces');
@@ -88,4 +94,4 @@ function problems(c) {
   return p;
 }
 
-module.exports = { CONFIG_REL, repoRoot, configPath, load, withDefaults, problems };
+module.exports = { CONFIG_REL, APPROVALS, repoRoot, configPath, load, withDefaults, problems };

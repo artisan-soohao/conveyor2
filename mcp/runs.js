@@ -71,8 +71,14 @@ function newId(key) {
 
 function start({ repo, task, resumeOf, scheduled }) {
   const cfg = config.load(repo);
-  // Scheduled runs are unattended: the PR is the review point, so no plan gate.
-  if (scheduled) cfg.stages.plan.approval = 'auto';
+  // An approved plan continues as the same kind of run (a scheduled one keeps its labels).
+  if (resumeOf && scheduled === undefined) {
+    const prev = readJson(path.join(resumeOf.dir, 'task.json'), {});
+    if (prev.scheduled) scheduled = { label: prev.scheduler_label || cfg.scheduler.label };
+  }
+  // Scheduled runs are unattended: by default (by_complexity) only a large or
+  // risky plan stops for approval; a small one goes straight to the PR.
+  if (scheduled) cfg.stages.plan.approval = (scheduled && scheduled.plan_approval) || cfg.scheduler.plan_approval;
   const problems = config.problems(cfg);
   if (problems.length) throw new Error(`the project's .conveyor/config.yml has problems:\n- ${problems.join('\n- ')}`);
   const claude = claudeBin();

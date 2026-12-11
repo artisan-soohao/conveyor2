@@ -13,7 +13,8 @@ Notes from the 2026-12-07 design chat. ✅ = decided, ❓ = still open.
   between. *(Changed: it first stopped at a local commit, before any push.)*
 - ✅ **No plan-approval stop by default.** The plan is still checked by the
   plan-reviewer agent, but it doesn't wait for you. An approval gate stays
-  available as an option per project.
+  available as an option per project, and scheduled runs gate only large or
+  risky plans (see "Plan approval by complexity").
 - ✅ **What stays blocked even in full auto:** pushing to protected branches
   (main, master, production…), committing secrets or `.env`, and merging. The
   PR is opened for a human to review and merge.
@@ -24,6 +25,43 @@ Notes from the 2026-12-07 design chat. ✅ = decided, ❓ = still open.
   rejected by the plan-reviewer, ticket too vague, environment broken) there
   is nothing to save: no PR, just the notification and a Jira comment, and the
   slot is freed.
+
+## Plan approval by complexity (2026-12-11)
+
+- ✅ **Scheduled runs gate the plan by complexity, not never.** Until now the
+  scheduler forced `stages.plan.approval: auto`, so every labelled ticket ran
+  straight to a PR. That is right for small work and wrong for a ticket like
+  "encrypt the database". New mode `by_complexity` (the default for
+  `scheduler.plan_approval`, and usable in `stages.plan.approval` for manual
+  runs): small plans go straight on, large or risky ones post the plan to the
+  ticket and stop in `waiting_plan_approval`; `conveyor_approve_plan` resumes
+  them. The resumed run stays a scheduled run (its labels are still kept).
+- ✅ **The gate should almost never fire.** The point of scheduling is
+  unattended work; a needless stop is a cost, not a safety margin. So the rules
+  are narrow and only escalate on real signals.
+- ✅ **Who decides: the planner, then hard rules, never a vote.** The planner
+  returns `complexity: { verdict: small|large, categories[], reasons[] }`.
+  `engine/skills/run/lib/plan-gate.js` (pure, unit-tested) then marks the plan
+  **large** if any one of these holds, otherwise **small**:
+  - the planner said `large`, or gave no verdict (fail safe);
+  - a category in `stages.plan.complexity.gate_categories`
+    (default `schema, data_migration, security, encryption, auth, payments, infra`);
+  - any migration in the plan (schema/data change), noted extra when irreversible;
+  - more than `max_files` (default 8) non-test files in the touch-set
+    (tests don't make a change riskier, so they are not counted);
+  - a touch-set path matching `risky_paths` (default: migrations, `*.sql`, CI
+    files, Dockerfiles/compose, terraform/k8s/helm/deploy).
+  A "payments" category means changing how money moves, not touching a file in a
+  payments folder; the planner prompt says so. Each list replaces its default
+  when set, so a project can drop e.g. `payments` if it is too noisy.
+- ✅ **Small plans carry their impact in the PR instead.** With no human look
+  before the PR, its description gets an **Impact** section rendered by
+  `plan-gate.js`: complexity verdict, touch-set (kind + why), affected flows,
+  risk, how to verify. Approved large plans carry it too.
+- ✅ **Recorded:** `journal.complexity` `{approval, verdict, gate, reasons}` for
+  every run, the plan in `journal.plan`, and for a gated plan the Jira comment
+  leads with why it waits. Scheduled tickets waiting get the label
+  `conveyor-needs-approval` (the scheduler never re-picks it).
 
 ## What gets removed from Conveyor 1
 

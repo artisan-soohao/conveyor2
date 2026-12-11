@@ -88,7 +88,7 @@ The full set of options, with defaults, is in
 |---|---|---|
 | "start KB-123" / "conveyor: add CSV export to orders" | `conveyor_start` | returns at once; the run carries on in the background, even if you close Claude |
 | "conveyor status" | `conveyor_status` | stage, outcome, PR link, slot, recent log |
-| "approve the plan for <run>" | `conveyor_approve_plan` | only for projects with `stages.plan.approval: gated` |
+| "approve the plan for <run>" | `conveyor_approve_plan` | for a run waiting on its plan: `stages.plan.approval: gated`, or a large plan under `by_complexity` |
 
 When a run ends you get a desktop notification (click it to open the PR) and,
 for Jira tasks, a comment on the ticket. Outcomes:
@@ -141,7 +141,7 @@ Design decisions and open questions: [DECISIONS.md](DECISIONS.md).
 
 ## Scheduler (optional)
 
-Label a Jira ticket `scheduled` and, while the Conveyor MCP server is up (Claude app open), it is picked up when its status is To Do and run to an open PR, with no plan gate. Turn it on in `.conveyor/config.yml`:
+Label a Jira ticket `scheduled` and, while the Conveyor MCP server is up (Claude app open), it is picked up when its status is To Do and run to an open PR. Only a large or risky plan stops for approval (see below). Turn it on in `.conveyor/config.yml`:
 
 ```yaml
 scheduler:
@@ -151,9 +151,26 @@ scheduler:
   interval_min: 15
   max_parallel: 3       # never more than workspace.slots.count
   # jql: project = KB   # optional extra filter
+  plan_approval: by_complexity   # default; or auto (never stop) / gated (always stop)
 ```
 
-The run swaps the label `scheduled` to `conveyor-running`, then `conveyor-pr-open` or `conveyor-needs-help`. To re-queue a ticket, put `scheduled` back. `conveyor_poll` runs one poll now; `CONVEYOR2_NO_SCHEDULER=1` switches it off.
+The run swaps the label `scheduled` to `conveyor-running`, then `conveyor-pr-open`, `conveyor-needs-approval` or `conveyor-needs-help`. To re-queue a ticket, put `scheduled` back. `conveyor_poll` runs one poll now; `CONVEYOR2_NO_SCHEDULER=1` switches it off.
+
+### Plan approval by complexity
+
+With `plan_approval: by_complexity` (also allowed as `stages.plan.approval` for runs you start yourself), the planner judges the ticket small or large and the run applies hard rules on top. A plan is **large** if the planner says so, or it names a category in `gate_categories`, has any migration, touches more than `max_files` non-test files, or touches a risky path (migrations, SQL, CI, Docker, infra). A large plan is posted to the Jira ticket with the reasons and the run waits (`conveyor-needs-approval`) for `conveyor_approve_plan`; a small one goes straight to a PR whose description has an **Impact** section (touch-set, affected flows, risk, how to verify). Tune it per project:
+
+```yaml
+stages:
+  plan:
+    approval: auto              # manual runs; scheduled runs use scheduler.plan_approval
+    complexity:                 # all optional; each list replaces its default
+      max_files: 8
+      gate_categories: [schema, data_migration, security, encryption, auth, payments, infra]
+      risky_paths: ["**/migrations/**", "**/*.sql", ".gitlab-ci.yml", "**/Dockerfile"]
+```
+
+A scheduler group can set `plan_approval` too; otherwise each repo's own `scheduler.plan_approval` applies. Why it works this way: [DECISIONS.md](DECISIONS.md#plan-approval-by-complexity-2026-12-11).
 
 ### One Jira project, several repos (scheduler group)
 

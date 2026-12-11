@@ -26,9 +26,47 @@ Emit ONLY this JSON:
   "new_env_keys": ["XERO_KEY"],
   "test_plan": [{ "criterion": "AC-1", "test": "core/tests/Feature/...", "asserts": "..." }],
   "risks": ["..."],
+  "complexity": {
+    "verdict": "small",
+    "categories": [],
+    "reasons": ["one controller method and its view; no schema or config change"]
+  },
+  "impact": {
+    "affected_flows": ["admin seller list filter"],
+    "risk": "low: read-only query change behind an existing page",
+    "verify": ["Open Admin > Sellers, filter by status Blocked, see only blocked sellers"]
+  },
   "abstain": null
 }
 ```
+
+### Complexity: small or large
+
+`complexity` decides whether an unattended run stops for a human to approve
+the plan, so judge it honestly and in both directions: a needless "large"
+wakes someone up for nothing; a wrong "small" ships a risky change unread.
+
+- `"large"` when the change spans several modules or layers beyond one
+  feature's own files, changes a DB schema or existing data, or touches
+  security/encryption, authentication/authorisation, payments or money
+  movement, or infrastructure (CI, deploy, queues, server config). Example:
+  "encrypt the database" is large on every count.
+- `"small"` otherwise: a narrow feature or fix with a short touch-set and no
+  such change. Touching a file in a payments folder to fix a label is still
+  small; changing how a payment is charged is not.
+- `categories` names every one that applies, from: `schema`,
+  `data_migration`, `security`, `encryption`, `auth`, `payments`, `infra`,
+  `cross_module`. Empty for a small change.
+- `reasons`: one short line each, specific to this ticket.
+
+The run also applies hard rules on top (any migration, too many files, risky
+paths), so you never need to inflate the verdict to be safe.
+
+### Impact
+
+`impact` goes into the PR description for whoever reviews it: the user-facing
+flows the change affects (`affected_flows`), the risk in one line (`risk`),
+and concrete hand checks (`verify`, a reviewer can follow them in the app).
 
 ### Abstain rather than guess
 

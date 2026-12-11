@@ -24,14 +24,19 @@ Journal helper: `node "$E/skills/run/lib/journal.js" set <path> <json-or-string>
 ## Scheduled tasks (`task.json` has `scheduled: true`)
 
 The scheduler started this run from a Jira ticket carrying the scheduler label
-(`scheduler_label` in `task.json`, else `scheduler.label`, default `scheduled`), with no plan gate. Keep the labels
+(`scheduler_label` in `task.json`, else `scheduler.label`, default `scheduled`). Its plan gate
+is `scheduler.plan_approval` (default `by_complexity`, already copied into `stages.plan.approval`
+in `resolved-config.json`): a small plan goes straight on, a large or risky one waits (step 5). Keep the labels
 honest, through the `jira-adapter` `tracker.label` binding, reading the ticket's
 current labels first and changing only these (never drop other labels):
 
 - Right after the ticket is read (step 2): remove the scheduler label, add `conveyor-running`.
   If that edit fails, outcome `blocked` ("could not mark the ticket as picked up"): without it the ticket is picked again.
 - At the end: remove `conveyor-running`, add `conveyor-pr-open` for `pr_opened`,
+  `conveyor-needs-approval` for `waiting_plan_approval`,
   otherwise `conveyor-needs-help` (including `needs_detail`, `plan_rejected`, `blocked`, `env_failed`).
+- A resumed run (`resume: true`, plan approved): right after reading the ticket, remove
+  `conveyor-needs-approval` and add `conveyor-running`; end as above.
   A human re-queues a ticket by putting the scheduler label back and removing these.
 
 ## The one rule about endings
@@ -49,7 +54,7 @@ node "$E/skills/run/lib/journal.js" set outcome '{"status":"<status>","summary":
 | `needs_detail` | the task doesn't say what done looks like (no code written) |
 | `plan_rejected` | the planner abstained or the plan reviewer found it misaligned (no code written) |
 | `env_failed` | the environment is broken before any code was written: services down, slot setup failed |
-| `waiting_plan_approval` | the project gates plans and the plan is posted for approval |
+| `waiting_plan_approval` | the plan gate stopped the run (step 5) and the plan is posted for approval |
 | `blocked` | anything else that stops the run before code exists |
 
 Once code exists in the slot, the only endings are `pr_opened` and
@@ -147,11 +152,30 @@ abstain, invoke `conveyor-plan-reviewer` with the task text and the plan.
 - Planner `abstain` set, or reviewer `aligned: false`: no code exists yet.
   For Jira, comment the plan plus the abstain reason or the reviewer's gaps.
   Outcome `plan_rejected`. Exit.
-- `stages.plan.approval: gated`: post the plan (Jira comment, or just the
-  journal for text tasks), `journal.js set stage PLAN_GATE`,
-  `journal.js set plan <the plan JSON>`, checkpoint-out, outcome
-  `waiting_plan_approval`. Exit. `conveyor_approve_plan` resumes it.
-- Otherwise continue. Keep the reviewer's `scope_concerns` for the PR body.
+Then decide the gate. Write the plan JSON to `$CONVEYOR2_RUN_DIR/plan.json` and run:
+
+```bash
+node "$E/skills/run/lib/plan-gate.js" --plan "$CONVEYOR2_RUN_DIR/plan.json" --config "$CONVEYOR2_RUN_DIR/resolved-config.json"
+```
+
+It prints `{ approval, gate, verdict, reasons[], impact_md }`: `approval` is
+`stages.plan.approval` (`auto`, `gated` or `by_complexity`), `verdict` is
+`small` or `large` from the planner's `complexity` plus hard rules (migrations,
+gated categories, file count, risky paths; `stages.plan.complexity`), and
+`gate` says whether to stop. Do not second-guess it: the rules are the
+project's, and a `small` verdict is what lets an unattended run go on.
+`journal.js set complexity '{"approval":…,"verdict":…,"gate":…,"reasons":[…]}'`
+and `journal.js set plan <the plan JSON>` either way, then:
+
+- `gate: true`: post the plan (Jira comment, or just the journal for text
+  tasks) leading with **why it waits**: the verdict and every reason, then the
+  approach, touch-set, migrations and risks. End the comment with how to
+  continue ("approve with conveyor_approve_plan <run id>"). `journal.js set
+  stage PLAN_GATE`, checkpoint-out, outcome `waiting_plan_approval` (summary
+  names the verdict's first reason). Exit. `conveyor_approve_plan` resumes it.
+- `gate: false`: continue. Keep `impact_md` and the reviewer's
+  `scope_concerns` for the PR body. A `by_complexity` small plan has no human
+  look before the PR, so its Impact section is that look: never drop it.
 
 ## 6. Implement, then tests
 
@@ -272,10 +296,13 @@ First: `node "$E/skills/run/lib/journal.js" set stage SHIP` (conveyor_status sho
      suffix, as the `jira-adapter` does. If none is available in this session, record
      `needs_help` with "no GitLab MCP in this session" and the pushed branch name.
    Add `scm.pr.reviewers` if set. Write the body to a file in the run dir first.
-4. PR body, in this order: what changed and why (from the plan); what was
-   proven and how (the ledger table); `least_confident` and the plan
-   reviewer's `scope_concerns`; how to verify by hand. No Claude or tool
-   attribution footer.
+4. PR body (written to `$CONVEYOR2_RUN_DIR/pr-body.md`), in this order: what
+   changed and why (from the plan); the **Impact** section, exactly the
+   `impact_md` from step 5 (touch-set, affected flows, risk, how to verify;
+   for a resumed run, re-run `plan-gate.js` on the journal's `plan` to get it,
+   and add "Plan approved by a human before implementation"); what was proven
+   and how (the ledger table); `least_confident` and the plan reviewer's
+   `scope_concerns`. No Claude or tool attribution footer.
 5. Never merge, never mark a draft ready, never enable auto-merge.
 6. For Jira (`notify.tracker_comment`), comment on the ticket: PR link,
    one-paragraph summary, and the ledger outcome; transition to

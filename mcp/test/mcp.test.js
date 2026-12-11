@@ -209,6 +209,46 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     fs.writeFileSync(cfgFile, goodCfg);
   }
 
+  console.log('\nscheduled runs: plan gate by complexity');
+  {
+    fs.writeFileSync(cfgFile, goodCfg.replace(/count: \d+/, 'count: 6'));
+    Object.assign(process.env, env);
+    const runsm = require('../runs');
+    const dirOf = id => path.join(HOME, 'runs', fs.readdirSync(path.join(HOME, 'runs'))[0], id);
+    const readJ = (id, f) => JSON.parse(fs.readFileSync(path.join(dirOf(id), f), 'utf8'));
+
+    const small = runsm.start({ repo, task: 'add a small banner file', scheduled: { label: 'scheduled' } });
+    const doneS = await waitDone(small.id);
+    check(readJ(small.id, 'resolved-config.json').stages.plan.approval === 'by_complexity', 'a scheduled run uses scheduler.plan_approval (by_complexity by default), not the project\'s auto');
+    check(doneS && doneS.outcome.status === 'pr_opened' && doneS.slot_released, 'a small scheduled plan goes straight to a PR with no plan gate', JSON.stringify(doneS));
+    const jS = readJ(small.id, 'journal.json');
+    check(jS.complexity && jS.complexity.verdict === 'small' && jS.complexity.gate === false, 'the small verdict is recorded in the journal', JSON.stringify(jS.complexity));
+    const bodyS = fs.existsSync(path.join(dirOf(small.id), 'pr-body.md')) ? fs.readFileSync(path.join(dirOf(small.id), 'pr-body.md'), 'utf8') : '';
+    check(/## Impact/.test(bodyS) && /\*\*Touch-set\*\*/.test(bodyS) && /\*\*Affected flows\*\*/.test(bodyS) && /\*\*Risk\*\*/.test(bodyS) && /\*\*How to verify\*\*/.test(bodyS) && /Complexity:\*\* small/.test(bodyS), 'its PR body carries the Impact section: touch-set, flows, risk, how to verify', bodyS);
+
+    const large = runsm.start({ repo, task: 'encrypt the database columns', scheduled: { label: 'scheduled' } });
+    const doneL = await waitDone(large.id);
+    check(doneL && doneL.outcome.status === 'waiting_plan_approval' && !doneL.slot_released, 'a large scheduled plan (encrypt the database) waits for approval and keeps its slot', JSON.stringify(doneL));
+    const jL = readJ(large.id, 'journal.json');
+    check(jL.complexity && jL.complexity.verdict === 'large' && jL.complexity.gate === true && jL.complexity.reasons.some(x => /encryption/.test(x)) && jL.complexity.reasons.some(x => /irreversible/.test(x)), 'the large verdict and its reasons are recorded', JSON.stringify(jL.complexity));
+    check(!fs.existsSync(path.join(dirOf(large.id), 'pr-body.md')), 'no PR is prepared while it waits');
+    r = await c.call('conveyor_approve_plan', { run_id: large.id });
+    const idA = runId(r.text);
+    const doneA = await waitDone(idA);
+    check(doneA && doneA.outcome.status === 'pr_opened' && doneA.key === doneL.key && doneA.slot_released, 'approving it resumes the same task to a PR', JSON.stringify(doneA));
+    const tA = readJ(idA, 'task.json');
+    check(tA.scheduled === true && tA.scheduler_label === 'scheduled' && tA.resume === true, 'the resumed run is still a scheduled run, so it keeps the ticket labels honest', JSON.stringify(tA));
+    check(/## Impact/.test(fs.readFileSync(path.join(dirOf(idA), 'pr-body.md'), 'utf8')), 'the approved PR also carries the Impact section');
+
+    const manual = runsm.start({ repo, task: 'encrypt nothing, manual run' });
+    const doneM = await waitDone(manual.id);
+    check(doneM && doneM.outcome.status === 'pr_opened' && readJ(manual.id, 'resolved-config.json').stages.plan.approval === 'auto', 'a manual run keeps the project\'s stages.plan.approval (auto here)', JSON.stringify(doneM));
+    const gatedOverride = runsm.start({ repo, task: 'add another small file', scheduled: { label: 'scheduled', plan_approval: 'auto' } });
+    await waitDone(gatedOverride.id);
+    check(readJ(gatedOverride.id, 'resolved-config.json').stages.plan.approval === 'auto', 'a scheduler group can override plan_approval');
+    fs.writeFileSync(cfgFile, goodCfg);
+  }
+
   console.log('\nscheduler');
   {
     const sch = require('../scheduler');
@@ -221,6 +261,10 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     const base = { scm: { provider: 'github', base: 'main' }, stages: { test: { command: 'x' } } };
     const off = cfgm.withDefaults(base, repo);
     check(off.scheduler.enabled === false && off.scheduler.status === 'To Do' && off.scheduler.max_parallel === 3, 'the scheduler is off by default, To Do, 3 at a time');
+    check(off.scheduler.plan_approval === 'by_complexity', 'scheduled runs gate plans by complexity by default');
+    check(cfgm.problems(cfgm.withDefaults({ ...base, stages: { ...base.stages, plan: { approval: 'sometimes' } } }, repo)).some(p => /stages.plan.approval must be/.test(p)), 'an unknown plan approval mode is a config problem');
+    check(cfgm.problems(cfgm.withDefaults({ ...base, scheduler: { plan_approval: 'nope' } }, repo)).some(p => /scheduler.plan_approval must be/.test(p)), 'an unknown scheduler plan_approval is a config problem');
+    check(cfgm.problems(cfgm.withDefaults({ ...base, stages: { ...base.stages, plan: { approval: 'by_complexity' } } }, repo)).length === 0, 'by_complexity is a valid stages.plan.approval');
     check(cfgm.problems(cfgm.withDefaults({ ...base, scheduler: { enabled: true } }, repo)).some(p => /tracker.provider: jira/.test(p)), 'scheduler needs the Jira tracker');
     check(cfgm.problems(cfgm.withDefaults({ ...base, tracker: { provider: 'jira' }, scheduler: { enabled: true, max_parallel: 9 }, workspace: { slots: { count: 3 } } }, repo)).some(p => /more than workspace.slots.count/.test(p)), 'max_parallel cannot exceed the slot count');
     check(cfgm.problems(cfgm.withDefaults({ ...base, tracker: { provider: 'jira' }, scheduler: { enabled: true } }, repo)).length === 0, 'a valid scheduler config has no problems');

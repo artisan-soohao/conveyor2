@@ -4,9 +4,10 @@
  * ask Jira (through a short read-only `claude -p` session that uses the Atlassian
  * connector) for tickets labelled scheduler.label,
  * and start a run for each, up
- * in status scheduler.status (default "To Do"), up to scheduler.max_parallel at once. Scheduled runs skip the plan gate and stop
- * at an opened PR into scm.pr.target. The run itself swaps the label
- * (scheduled -> conveyor-running -> conveyor-pr-open | conveyor-needs-help).
+ * in status scheduler.status (default "To Do"), up to scheduler.max_parallel at once. Scheduled runs use
+ * scheduler.plan_approval (default by_complexity): a small plan goes straight to an opened PR into
+ * scm.pr.target; a large or risky one posts the plan and waits for conveyor_approve_plan. The run itself
+ * swaps the label (scheduled -> conveyor-running -> conveyor-pr-open | conveyor-needs-help | conveyor-needs-approval).
  *
  * Groups (one Jira project, several repos): ~/.conveyor2/scheduler.yml, see
  * the README. A ticket carries a routing label `<route_prefix><repo name>` and
@@ -25,7 +26,7 @@ const runs = require('./runs');
 const { home } = require('../engine/lib/common');
 const { resolveYaml } = require('../engine/lib/yaml');
 const STATE_FILE = () => path.join(home(), 'scheduler.json');
-const DONE_LABELS = ['conveyor-running', 'conveyor-pr-open', 'conveyor-needs-help'];
+const DONE_LABELS = ['conveyor-running', 'conveyor-pr-open', 'conveyor-needs-help', 'conveyor-needs-approval'];
 const REPICK_MS = 24 * 3600 * 1000;
 const FIND_TIMEOUT_MS = 4 * 60 * 1000;
 
@@ -133,7 +134,7 @@ async function poll({ stateKey, sc, site, cwd, repoPaths, target, find, force, n
     if (picked.length >= room) { skipped.push(`${t.key} (waiting for a free run)`); continue; }
     if (st.picked[t.key] && now - st.picked[t.key] < REPICK_MS) { skipped.push(`${t.key} (already picked in the last 24h)`); continue; }
     try {
-      runs.start({ repo: t.repo, task: t.key, scheduled: { label: sc.label } });
+      runs.start({ repo: t.repo, task: t.key, scheduled: { label: sc.label, plan_approval: sc.plan_approval } });
       st.picked[t.key] = now; picked.push(t.name ? `${t.key} -> ${t.name}` : t.key);
     } catch (e) { skipped.push(`${t.key} (${String(e.message).split('\n')[0]})`); }
   }

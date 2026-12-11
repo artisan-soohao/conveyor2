@@ -67,7 +67,7 @@ const TOOLS = [
   },
   {
     name: 'conveyor_approve_plan',
-    description: 'Approve the plan of a run that is waiting for plan approval (only in projects that set stages.plan.approval: gated), and continue it.',
+    description: 'Approve the plan of a run that is waiting for plan approval (stages.plan.approval: gated, or a large/risky plan under by_complexity, the scheduler default), and continue it.',
     inputSchema: { type: 'object', properties: { run_id: { type: 'string' } }, required: ['run_id'] },
   },
   {
@@ -94,7 +94,7 @@ const TOOLS = [
             setup: { type: 'array', items: { type: 'string' } },
             copy: { type: 'array', items: { type: 'string' } },
             no_slot_database: { type: 'boolean' },
-            plan_approval: { type: 'string', enum: ['auto', 'gated'] },
+            plan_approval: { type: 'string', enum: ['auto', 'gated', 'by_complexity'] },
           },
         },
       },
