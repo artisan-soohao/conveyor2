@@ -18,6 +18,7 @@ const { execFileSync } = require('child_process');
 const runDir = process.env.CONVEYOR2_RUN_DIR;
 const ENGINE = process.argv[process.argv.indexOf('--plugin-dir') + 1];
 fs.writeFileSync(path.join(runDir, 'fake-argv.json'), JSON.stringify(process.argv.slice(2)));
+fs.writeFileSync(path.join(runDir, 'fake-env.json'), JSON.stringify({ CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: process.env.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS || null }));
 // Speak stream-json like the real thing, so the launcher's progress log is exercised.
 const emit = ev => process.stdout.write(JSON.stringify(ev) + String.fromCharCode(10));
 emit({ type: 'system', subtype: 'init', model: 'fake-model' });

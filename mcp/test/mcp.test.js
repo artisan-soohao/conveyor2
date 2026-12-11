@@ -138,6 +138,8 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
   const argv = JSON.parse(fs.readFileSync(path.join(HOME, 'runs', fs.readdirSync(path.join(HOME, 'runs'))[0], id1, 'fake-argv.json'), 'utf8'));
   check(argv.includes('--plugin-dir') && argv.includes('bypassPermissions') && argv.includes('-p'), 'claude is started headless with the bundled engine');
   check(argv.includes('stream-json') && argv.includes('--verbose'), 'claude is asked for stream-json so progress can be logged');
+  const fenv = JSON.parse(fs.readFileSync(path.join(HOME, 'runs', fs.readdirSync(path.join(HOME, 'runs'))[0], id1, 'fake-env.json'), 'utf8'));
+  check(fenv.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS === String(120 * 60000), 'claude may wait for background subagents as long as the run may last (not print mode\'s 10 minutes)', JSON.stringify(fenv));
   const runDir1 = path.join(HOME, 'runs', fs.readdirSync(path.join(HOME, 'runs'))[0], id1);
   const log1 = fs.readFileSync(path.join(runDir1, 'claude.log'), 'utf8');
   check(/\] Bash: git status \(Check the slot\)/.test(log1) && /session started \(model fake-model\)/.test(log1), 'claude.log shows each action as a readable line', log1);

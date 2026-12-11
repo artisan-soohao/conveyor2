@@ -51,6 +51,8 @@ const { cmd, args, shell } = require('./runs').claudeCommand(run.claude, claudeA
 const toolDirs = ['git', 'gh', 'glab'].map(t => which(t)).filter(Boolean).map(p => path.dirname(p));
 const runPath = Array.from(new Set([...toolDirs, ...(process.env.PATH || '').split(path.delimiter)])).filter(Boolean).join(path.delimiter);
 
+const limitMin = (cfg.runner && cfg.runner.hard_timeout_minutes) || 120;
+
 const log = fs.openSync(path.join(runDir, 'claude.log'), 'a');
 fs.writeSync(log, `[launcher] ${new Date().toISOString()} starting: ${run.claude} (cwd ${run.repo})\n`);
 // This launcher is detached and has no console. stderr goes to the log (an
@@ -58,7 +60,10 @@ fs.writeSync(log, `[launcher] ${new Date().toISOString()} starting: ${run.claude
 // servers it starts share it: no terminal window per server (hiddenConsole).
 const child = spawn(cmd, args, hiddenConsole({
   cwd: run.repo, shell, stdio: ['ignore', 'pipe', log],
-  env: { ...process.env, PATH: runPath, CONVEYOR2_RUN_DIR: runDir, MSYS_NO_PATHCONV: '1' },
+  // In print mode Claude Code stops background work (e.g. a subagent dispatched
+  // in the background) 10 minutes after the last turn, which killed runs mid-
+  // IMPLEMENT. Wait as long as the run may last; the hard timeout below still ends it.
+  env: { ...process.env, PATH: runPath, CONVEYOR2_RUN_DIR: runDir, MSYS_NO_PATHCONV: '1', CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: String(limitMin * 60000) },
 }));
 update({ claude_pid: child.pid });
 
@@ -68,7 +73,6 @@ const fmt = createFormatter(s => fs.writeSync(log, s), s => fs.writeSync(raw, s)
 child.stdout.setEncoding('utf8');
 child.stdout.on('data', d => fmt.feed(d));
 
-const limitMin = (cfg.runner && cfg.runner.hard_timeout_minutes) || 120;
 let timedOut = false;
 const timer = setTimeout(() => {
   timedOut = true;

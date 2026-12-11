@@ -11,6 +11,11 @@ either made by these rules or ends the run with a recorded outcome. The
 guardrail hooks are your only safety net (this session has bypassPermissions);
 never try to get around one. A deny is information: change approach or stop.
 
+Run every agent and command in the **foreground** and wait for its result:
+never `run_in_background`, and never end your turn while an agent is still
+working. This session ends when your turn ends, and background work left
+behind is stopped, so the run would be lost without an outcome.
+
 Paths used throughout:
 
 - `$CONVEYOR2_RUN_DIR`: this run's folder. It holds `task.json`,
