@@ -62,8 +62,20 @@ function configHash(cfg) {
 }
 
 /* Letters and digits only, lower case: the same ticket rendered twice gives the same print. */
+/* A ticket.txt the launcher wrote (ticket-prefetch.js) also carries status, labels, links and
+ * comments, which a run changes itself (claim, label, plan comment): only its first line (key and
+ * summary) and its Description section are the ticket's content. */
+function ticketContent(text) {
+  const s = String(text || '').replace(/\r\n/g, '\n');
+  const d = s.search(/^Description:$/m);
+  if (d < 0) return s;
+  const rest = s.slice(d + 'Description:'.length);
+  const c = rest.search(/^Comments:$/m);
+  return s.split('\n')[0] + '\n' + (c < 0 ? rest : rest.slice(0, c));
+}
+
 function ticketFingerprint(text) {
-  const t = String(text || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const t = ticketContent(text).toLowerCase().replace(/[^a-z0-9]+/g, '');
   return t ? crypto.createHash('sha1').update(t).digest('hex').slice(0, 16) : null;
 }
 

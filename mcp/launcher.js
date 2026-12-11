@@ -71,6 +71,14 @@ const limitMin = (cfg.runner && cfg.runner.hard_timeout_minutes) || 120;
 const log = fs.openSync(path.join(runDir, 'claude.log'), 'a');
 fs.writeSync(log, `[launcher] ${new Date().toISOString()} starting: ${run.claude} (cwd ${run.repo})\n`);
 for (const n of lean.notes) fs.writeSync(log, `[launcher] ${n}\n`);
+// The Jira ticket, read without a model (ticket-prefetch.js): the run skill works from
+// ticket.txt instead of putting getJiraIssue's raw JSON into the session.
+{
+  const pf = spawnSync(process.execPath, [path.join(__dirname, 'ticket-prefetch.js'), runDir], hiddenConsole({ encoding: 'utf8', timeout: 120000 }));
+  let r = null; try { r = JSON.parse(String(pf.stdout || '').trim().split('\n').pop()); } catch { }
+  if (r && r.ok) fs.writeSync(log, `[launcher] ticket read directly from ${r.server} into ticket.txt (${r.chars} chars)\n`);
+  else if (!(r && r.skipped)) fs.writeSync(log, `[launcher] ticket not read directly (${(r && r.reason) || (pf.error && pf.error.message) || 'no answer'}); the run reads it with its Jira tool\n`);
+}
 // This launcher is detached and has no console. stderr goes to the log (an
 // inherited handle), so Claude gets a hidden console of its own and the MCP
 // servers it starts share it: no terminal window per server (hiddenConsole).

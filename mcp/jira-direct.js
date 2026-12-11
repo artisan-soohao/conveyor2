@@ -135,29 +135,34 @@ function withServer(def, cwd, log, fn, timeoutMs) {
   });
 }
 
+/* The cloudId a tool wants, if it takes one: the site itself when its description says it accepts a
+ * site URL, else resolved once through getAccessibleAtlassianResources and cached. */
+async function cloudIdFor(rpc, tools, tool, site) {
+  const props = (tool.inputSchema && tool.inputSchema.properties) || {};
+  if (!props.cloudId) return {};
+  const takesSite = /site|url/i.test(props.cloudId.description || '');
+  let cloudId = site && takesSite ? hostOf(site) : (site && readIds()[hostOf(site)]);
+  if (cloudId) return { cloudId };
+  const res = tools.find(t => /getAccessibleAtlassianResources$/.test(t.name));
+  if (!res) return { error: 'the Jira tool needs a cloudId and the server has no getAccessibleAtlassianResources tool', fallback: true };
+  const r = await rpc('tools/call', { name: res.name, arguments: {} });
+  let list; try { list = JSON.parse(textOf(r)); } catch { list = null; }
+  list = Array.isArray(list) ? list : [];
+  const hit = site ? list.find(x => hostOf(x.url) === hostOf(site)) : (list.length === 1 ? list[0] : null);
+  if (!hit || !hit.id) return { error: site ? `site ${site} is not among this login's Atlassian sites (${list.map(x => hostOf(x.url)).join(', ') || 'none'})` : 'several Atlassian sites: set tracker.site', fallback: true };
+  if (site) saveId(site, hit.id);
+  return { cloudId: hit.id };
+}
+
 /* The search itself. opts: { def, cwd, jql, site, KEY_RE, log, timeoutMs }. */
 function search({ def, cwd, jql, site, KEY_RE, log = () => { }, timeoutMs = TIMEOUT_MS }) {
   return withServer(def, cwd, log, async (rpc, tools) => {
     const tool = tools.find(t => /searchJiraIssuesUsingJql$/.test(t.name));
     if (!tool) return { error: `the MCP server has no searchJiraIssuesUsingJql tool (it has ${tools.length} tools)`, fallback: true };
-    const props = (tool.inputSchema && tool.inputSchema.properties) || {};
     const args = { jql, fields: ['labels'], maxResults: 20 };
-    if (props.cloudId) {
-      const takesSite = /site|url/i.test(props.cloudId.description || '');
-      let cloudId = site && takesSite ? hostOf(site) : (site && readIds()[hostOf(site)]);
-      if (!cloudId) {
-        const res = tools.find(t => /getAccessibleAtlassianResources$/.test(t.name));
-        if (!res) return { error: 'the search tool needs a cloudId and the server has no getAccessibleAtlassianResources tool', fallback: true };
-        const r = await rpc('tools/call', { name: res.name, arguments: {} });
-        let list; try { list = JSON.parse(textOf(r)); } catch { list = null; }
-        list = Array.isArray(list) ? list : [];
-        const hit = site ? list.find(x => hostOf(x.url) === hostOf(site)) : (list.length === 1 ? list[0] : null);
-        if (!hit || !hit.id) return { error: site ? `site ${site} is not among this login's Atlassian sites (${list.map(x => hostOf(x.url)).join(', ') || 'none'})` : 'several Atlassian sites: set tracker.site', fallback: true };
-        cloudId = hit.id;
-        if (site) saveId(site, cloudId);
-      }
-      args.cloudId = cloudId;
-    }
+    const cid = await cloudIdFor(rpc, tools, tool, site);
+    if (cid.error) return cid;
+    if (cid.cloudId) args.cloudId = cid.cloudId;
     log(`[direct] ${tool.name} ${JSON.stringify(args)}`);
     const result = await rpc('tools/call', { name: tool.name, arguments: args });
     const parsed = parseSearchResult(result, KEY_RE);
@@ -167,4 +172,74 @@ function search({ def, cwd, jql, site, KEY_RE, log = () => { }, timeoutMs = TIME
   }, timeoutMs);
 }
 
-module.exports = { search, parseSearchResult, issuesOf, AUTH_RE, TIMEOUT_MS };
+const TICKET_FIELDS = ['summary', 'description', 'status', 'issuetype', 'priority', 'labels', 'parent', 'issuelinks', 'subtasks', 'comment', 'customfield_10016'];
+
+/* One issue, read the way the run skill's tracker.get would read it. opts: { def, cwd, key, site, log, timeoutMs }.
+ * Returns { issue } (the raw issue object) or { error, auth? }. */
+function getIssue({ def, cwd, key, site, log = () => { }, timeoutMs = TIMEOUT_MS }) {
+  return withServer(def, cwd, log, async (rpc, tools) => {
+    const tool = tools.find(t => /getJiraIssue$/.test(t.name));
+    if (!tool) return { error: `the MCP server has no getJiraIssue tool (it has ${tools.length} tools)` };
+    const props = (tool.inputSchema && tool.inputSchema.properties) || {};
+    const args = { issueIdOrKey: key };
+    if (props.fields) args.fields = TICKET_FIELDS;
+    if (props.responseContentFormat) args.responseContentFormat = 'markdown';
+    const cid = await cloudIdFor(rpc, tools, tool, site);
+    if (cid.error) return cid;
+    if (cid.cloudId) args.cloudId = cid.cloudId;
+    log(`[direct] ${tool.name} ${JSON.stringify(args)}`);
+    const result = await rpc('tools/call', { name: tool.name, arguments: args });
+    const text = textOf(result);
+    if (result && result.isError) return { error: `getJiraIssue error: ${text.slice(0, 300) || 'no details'}`, auth: AUTH_RE.test(text) };
+    let data = result && result.structuredContent;
+    if (!data || typeof data !== 'object') { try { data = JSON.parse(text); } catch { data = null; } }
+    const issue = data && (data.fields ? data : (issuesOf(data) || [])[0]);
+    if (!issue || !issue.fields || String(issue.key).toUpperCase() !== String(key).toUpperCase()) return { error: `could not read ${key} from the getJiraIssue answer: ${text.slice(0, 200)}` };
+    return { issue };
+  }, timeoutMs);
+}
+
+/* An ADF document (description or comment not in markdown) as plain text. */
+function adfText(n) {
+  if (n == null) return '';
+  if (typeof n === 'string') return n;
+  if (Array.isArray(n)) return n.map(adfText).join('');
+  if (n.type === 'text') return n.text || '';
+  if (n.type === 'hardBreak') return '\n';
+  if (n.type === 'mention') return (n.attrs && n.attrs.text) || '@someone';
+  const inner = adfText(n.content || []);
+  if (n.type === 'listItem') return `- ${inner.trim()}\n`;
+  if (/^(paragraph|heading|codeBlock|blockquote|rule|table|tableRow|mediaSingle|panel)$/.test(n.type)) return inner + '\n\n';
+  return inner;
+}
+const textField = v => (typeof v === 'string' ? v : adfText(v)).replace(/\n{3,}/g, '\n\n').trim();
+const nameOf = v => (v && (v.name || v.value || v.displayName)) || '';
+const briefOf = i => `${i.key} "${(i.fields && i.fields.summary) || ''}"${i.fields && i.fields.status ? ` (${nameOf(i.fields.status)})` : ''}`;
+
+/* The issue as the plain text the run works from (ticket.txt): everything tracker.get asks for,
+ * without the API's URLs, ids and icons. Conveyor's own comments (they start "**Conveyor") are left out. */
+function renderTicket(issue, { maxComments = 10, maxCommentChars = 2000 } = {}) {
+  const f = issue.fields || {};
+  const out = [`${issue.key}: ${f.summary || ''}`];
+  const meta = [['Type', nameOf(f.issuetype)], ['Status', nameOf(f.status)], ['Priority', nameOf(f.priority)],
+    ['Labels', (f.labels || []).join(', ')], ['Story points', f.customfield_10016 != null ? String(f.customfield_10016) : '']];
+  for (const [k, v] of meta) if (v) out.push(`${k}: ${v}`);
+  if (f.parent && f.parent.key) out.push(`Parent: ${briefOf(f.parent)}`);
+  for (const l of f.issuelinks || []) {
+    const t = l.type || {};
+    if (l.inwardIssue) out.push(`Link: ${t.inward || 'relates to'} ${briefOf(l.inwardIssue)}`);
+    if (l.outwardIssue) out.push(`Link: ${t.outward || 'relates to'} ${briefOf(l.outwardIssue)}`);
+  }
+  for (const st of f.subtasks || []) out.push(`Subtask: ${briefOf(st)}`);
+  out.push('', 'Description:', textField(f.description) || '(none)');
+  const comments = ((f.comment && (f.comment.comments || f.comment.nodes)) || [])
+    .map(c => ({ who: nameOf(c.author) || 'someone', when: String(c.created || '').slice(0, 10), body: textField(c.body) }))
+    .filter(c => c.body && !/^\**Conveyor\b/i.test(c.body)).slice(-maxComments);
+  if (comments.length) {
+    out.push('', 'Comments:');
+    for (const c of comments) out.push(`- ${c.who}, ${c.when}: ${c.body.length > maxCommentChars ? c.body.slice(0, maxCommentChars) + ' [...]' : c.body}`);
+  }
+  return out.join('\n') + '\n';
+}
+
+module.exports = { search, getIssue, renderTicket, adfText, parseSearchResult, issuesOf, AUTH_RE, TIMEOUT_MS };

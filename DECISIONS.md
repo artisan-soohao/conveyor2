@@ -375,3 +375,30 @@ What had to stay:
 - Conveyor's own MCP server is left out: the run skill never calls a conveyor_* tool (it writes the
   journal with node scripts). Subagents inherit the run's servers; none of the six engine agents lists
   an MCP tool (classify: Read; planner: Read/Grep/Glob/Bash), so gitnexus is there for the orchestrator.
+
+## The launcher reads the Jira ticket, not the model (2026-12-12)
+
+The scheduler's poll asks Jira only for keys and labels, and runs started by hand never poll, so
+each run read its ticket with `getJiraIssue` in the TASK stage. Passing the poll's data on would be
+stale (the ticket can change before the run starts; a resume must see the ticket as it is now).
+Instead the launcher reads the ticket at every launch with no model (mcp/ticket-prefetch.js, the same
+direct MCP client as the poll, server = tracker.mcp_server or scheduler.mcp_server) and writes
+ticket.txt as plain text; the run skill works from that file and falls back to its Jira tool when the
+file is missing (no server set, expired login, any error; claude.log says which).
+
+Measured on the KB-418 runs of 2026-12-11 (3 fresh runs): the raw `getJiraIssue` answer was 7,689
+chars of JSON (URLs, ids, icons, statusCategory around a 3.1k description) and stayed in the main
+session for the 10-14 main calls after it. The same ticket rendered by the launcher: 3,464 chars,
+4,790 with the people's comments, which the model's reads never fetched. Direct read: 3.5 s.
+Saving per run: about 2.9-4.2k chars (~0.8-1.2k tokens) on each later main call, ~8-17k input
+tokens per run; small next to a run's 1.2-1.6M main-session input, but no model turn waits on Jira.
+
+ticket.txt now carries status, labels and comments, which a run changes itself (claim, labels, plan
+comment). The resume fingerprint (resume.ticketFingerprint) therefore covers only the first line and
+the Description section of such a file, so a resume does not mistake its own label change for an
+edited ticket. A run checkpointed before this change, with a ticket.txt the model wrote, gets a new
+print once and redoes its stages from CLASSIFY.
+
+Seen while measuring, not done here: `editJiraIssue`, `getTransitionsForJiraIssue` and
+`transitionJiraIssue` each answered with 6-8k chars (the whole issue again) when a run claimed its
+ticket; about 20k chars carried on every later turn, a bigger saving than the ticket read.

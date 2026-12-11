@@ -56,6 +56,10 @@ console.log('\nfingerprints and config hash');
 {
   check(resume.ticketFingerprint('Add **CSV** export\n\n- AC1: works') === resume.ticketFingerprint('add csv export ac1 works'), 'the ticket print ignores formatting and case');
   check(resume.ticketFingerprint('add csv export') !== resume.ticketFingerprint('add pdf export'), 'an edited ticket gives another print');
+  const pre = (status, labels, comments, desc = 'A CSV export.') => `KB-1: Add CSV export\nStatus: ${status}\nLabels: ${labels}\n\nDescription:\n${desc}\n${comments ? '\nComments:\n' + comments + '\n' : ''}`;
+  check(resume.ticketFingerprint(pre('To Do', 'scheduled', '')) === resume.ticketFingerprint(pre('In Progress', 'conveyor-running', '- Pat, 2026-12-01: plan posted')),
+    'a prefetched ticket\'s print ignores status, labels and comments (a run changes those itself)');
+  check(resume.ticketFingerprint(pre('To Do', 'x', '')) !== resume.ticketFingerprint(pre('To Do', 'x', '', 'A PDF export.')), 'but not an edited description');
   const gated = JSON.parse(JSON.stringify(cfg)); gated.stages.plan.approval = 'gated'; gated.scheduler.enabled = true;
   check(resume.configHash(cfg) === resume.configHash(gated), 'plan approval and scheduler settings do not count as a config change');
   const other = JSON.parse(JSON.stringify(cfg)); other.stages.test.command = 'npm test';

@@ -174,10 +174,13 @@ exists, record outcome `blocked` ("stopped by STOP file") and exit.
 
 First: `node "$E/skills/run/lib/journal.js" set stage TASK` (conveyor_status shows it).
 
-- **`key` with `tracker.provider: jira`**: read the ticket with the
-  `jira-adapter` skill's `tracker.get` binding (summary, description, labels,
-  links, parent, story points). If no Jira tool resolves, outcome `blocked`
-  ("no Jira connection in this session"), exit.
+- **`key` with `tracker.provider: jira`**: if `$CONVEYOR2_RUN_DIR/ticket.txt`
+  already exists, the launcher read the ticket for this run (fresh, with no
+  model): Read that file and work from it. Do not call `tracker.get` and do not
+  rewrite the file; go straight to the fingerprint below. Otherwise read the
+  ticket with the `jira-adapter` skill's `tracker.get` binding (summary,
+  description, labels, links, parent, story points). If no Jira tool resolves,
+  outcome `blocked` ("no Jira connection in this session"), exit.
 - **`text`**: the text is the task. Its key is `task.json`'s `key` (the
   launcher generates one like `TASK-3f2a1c`).
 

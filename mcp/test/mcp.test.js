@@ -39,7 +39,10 @@ fs.mkdirSync(path.join(CLAUDE_DIR, 'plugins', 'synced', 'org-1', 'review-std~g2'
 fs.writeFileSync(path.join(CLAUDE_DIR, 'plugins', 'synced', 'org-1', 'data', '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'data' }));
 fs.writeFileSync(path.join(CLAUDE_DIR, 'plugins', 'installed_plugins.json'), JSON.stringify({ version: 2, plugins: { 'es-mcp@uploads': [{}], 'keep-me@market': [{}] } }));
 fs.writeFileSync(path.join(CLAUDE_DIR, 'settings.json'), JSON.stringify({ enabledPlugins: { 'understand@ua': true }, hooks: {} }));
-fs.writeFileSync(path.join(CLAUDE_DIR, '.claude.json'), JSON.stringify({ mcpServers: { 'jira-x': { type: 'stdio', command: 'node', args: ['jira.js'], env: { TOKEN: 'secret' } }, slack: { type: 'http', url: 'https://x' } } }));
+const FAKE_JIRA = path.join(__dirname, 'fake-mcp-jira.js');
+fs.writeFileSync(path.join(CLAUDE_DIR, '.claude.json'), JSON.stringify({ mcpServers: { 'jira-x': { type: 'stdio', command: 'node', args: ['jira.js'], env: { TOKEN: 'secret' } }, slack: { type: 'http', url: 'https://x' },
+  'jira-fake': { type: 'stdio', command: process.execPath, args: [FAKE_JIRA], env: { FAKE_MCP_MODE: 'ok' } },
+  'jira-broken': { type: 'stdio', command: process.execPath, args: [FAKE_JIRA], env: { FAKE_MCP_MODE: 'error' } } } }));
 
 class Client {
   constructor(cwd, env) {
@@ -192,6 +195,39 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     const cfgm = require('../../engine/lib/config');
     check(cfgm.problems(cfgm.withDefaults({ scm: { base: 'main', provider: 'github' }, stages: { test: { command: 'x' } }, run: { mcp_servers: 'GitLab' } }, repo)).some(x => /run\.mcp_servers/.test(x)),
       'run.mcp_servers that is not a list is a config problem');
+  }
+
+  console.log('\nthe launcher reads the Jira ticket itself, with no model');
+  {
+    const cfgPath = path.join(repo, '.conveyor', 'config.yml');
+    const before = fs.readFileSync(cfgPath, 'utf8');
+    const jiraCfg = server => before.replace(/tracker:\n  provider: none[^\n]*/, `tracker:\n  provider: jira\n  site: kotabuku.atlassian.net\n  mcp_server: ${server}`);
+    fs.writeFileSync(cfgPath, jiraCfg('jira-fake'));
+    r = await c.call('conveyor_start', { task: 'KB-177' });
+    const idT = runId(r.text);
+    const doneT = await waitDone(idT);
+    const dirT = path.join(HOME, 'runs', fs.readdirSync(path.join(HOME, 'runs'))[0], idT);
+    const seen = JSON.parse(fs.readFileSync(path.join(dirT, 'fake-ticket-before.json'), 'utf8')).text || '';
+    check(doneT && doneT.outcome && doneT.outcome.status === 'pr_opened', 'a Jira-key run still reaches a PR', JSON.stringify(doneT && doneT.outcome));
+    check(/^KB-177: Add a changelog file/.test(seen) && /AC-1 the file lists this release/.test(seen), 'ticket.txt is there before claude starts, with the summary and description', seen);
+    check(/Status: To Do/.test(seen) && /Story points: 3/.test(seen) && /Parent: KB-1 "The epic"/.test(seen) && /Link: is blocked by KB-2 "First this" \(Done\)/.test(seen), 'with status, points, parent and links', seen);
+    check(/Pat, 2026-12-01: Use Keep a Changelog\./.test(seen) && !/long plan/.test(seen), 'and people\'s comments (ADF read as text), not Conveyor\'s own', seen);
+    check(!/https?:\/\//.test(seen) && !/iconUrl|statusCategory|expand/.test(seen), 'and none of the API\'s URLs, ids and icons', seen);
+    check(/ticket read directly from jira-fake into ticket\.txt/.test(fs.readFileSync(path.join(dirT, 'claude.log'), 'utf8')), 'claude.log says the ticket was read directly');
+
+    fs.writeFileSync(cfgPath, jiraCfg('jira-broken'));
+    r = await c.call('conveyor_start', { task: 'KB-178' });
+    const idB = runId(r.text);
+    const doneB = await waitDone(idB);
+    fs.writeFileSync(cfgPath, before);
+    const dirB = path.join(HOME, 'runs', fs.readdirSync(path.join(HOME, 'runs'))[0], idB);
+    check(JSON.parse(fs.readFileSync(path.join(dirB, 'fake-ticket-before.json'), 'utf8')).text === null && doneB && doneB.outcome.status === 'pr_opened',
+      'when the direct read fails there is no ticket.txt and the run reads the ticket itself', JSON.stringify(doneB && doneB.outcome));
+    check(/ticket not read directly \(getJiraIssue error: Jira is down/.test(fs.readFileSync(path.join(dirB, 'claude.log'), 'utf8')), 'and claude.log says why');
+    const jd = require('../jira-direct');
+    const adf = { type: 'doc', content: [{ type: 'heading', content: [{ type: 'text', text: 'Outcome' }] }, { type: 'bulletList', content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'one' }] }] }] }] };
+    check(/Outcome/.test(jd.adfText(adf)) && /- one/.test(jd.adfText(adf)), 'an ADF description reads as text with its list items');
+    check(/Description:\n\(none\)/.test(jd.renderTicket({ key: 'KB-1', fields: { summary: 's' } })), 'a ticket with no description says so');
   }
 
   console.log('\na crash keeps its slot');

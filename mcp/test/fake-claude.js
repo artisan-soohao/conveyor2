@@ -26,6 +26,8 @@ fs.writeFileSync(path.join(runDir, 'fake-env.json'), JSON.stringify({ CLAUDE_COD
   CLAUDE_CODE_DISABLE_AUTO_MEMORY: process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY || null }));
 // The lean run's --mcp-config and --settings files, as claude saw them (the launcher removes them at the end).
 const argAfter = n => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : null; };
+const ticketBefore = fs.existsSync(path.join(runDir, 'ticket.txt')) ? fs.readFileSync(path.join(runDir, 'ticket.txt'), 'utf8') : null;
+fs.writeFileSync(path.join(runDir, 'fake-ticket-before.json'), JSON.stringify({ text: ticketBefore }));
 const leanFiles = { mcp: argAfter('--mcp-config'), settings: argAfter('--settings') };
 fs.writeFileSync(path.join(runDir, 'fake-lean.json'), JSON.stringify(Object.fromEntries(Object.entries(leanFiles).map(([k, f]) => [k, f && { path: f, body: JSON.parse(fs.readFileSync(f, 'utf8')) }]))));
 // Speak stream-json like the real thing, so the launcher's progress log is exercised.
