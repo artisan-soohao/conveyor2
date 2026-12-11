@@ -24,9 +24,17 @@ Emit ONLY this JSON:
   "aligned": true | false,
   "gaps": ["acceptance criterion or requirement the plan does not address"],
   "scope_concerns": ["ways the plan is doing more, or less, than the ticket asks"],
+  "decisions_review": ["a recorded decision you think took the riskier reading, and the narrower one"],
   "reasoning": "one or two sentences"
 }
 ```
+
+Nothing you report stops the run. `aligned: false` sends the plan back to the
+planner once to revise against your gaps; anything still open is then settled
+by the narrower reading and recorded for the MR's **Decisions made** section.
+So write every gap as something the planner can act on, never as a question for
+a human, and check the plan's `decisions[]`: a decision is fine when it took
+the safer, narrower reading and says why.
 
 ### What counts as misaligned
 
@@ -35,8 +43,8 @@ Emit ONLY this JSON:
   criterion belongs in `gaps`, named specifically enough that a human could
   act on it, the same bar `conveyor-classify` holds `missing[]` to.
 - The plan is quietly narrower than the ticket — it handles the easy half and
-  is silent on the rest, rather than naming the rest as out of scope or
-  abstaining.
+  is silent on the rest, rather than recording the rest as a decision
+  ("left for later because ...").
 - The plan is quietly broader than the ticket — building infrastructure or
   handling cases the ticket never asked for. Scope creep costs review cycles
   and widens the blast radius of a change nobody asked for; name it in

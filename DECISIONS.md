@@ -13,8 +13,8 @@ Notes from the 2026-12-07 design chat. ✅ = decided, ❓ = still open.
   between. *(Changed: it first stopped at a local commit, before any push.)*
 - ✅ **No plan-approval stop by default.** The plan is still checked by the
   plan-reviewer agent, but it doesn't wait for you. An approval gate stays
-  available as an option per project, and scheduled runs gate only large or
-  risky plans (see "Plan approval by complexity").
+  available as an option per project for runs you start yourself; scheduled
+  runs never wait (see "Scheduled runs: plan as a record, decide, don't ask").
 - ✅ **What stays blocked even in full auto:** pushing to protected branches
   (main, master, production…), committing secrets or `.env`, and merging. The
   PR is opened for a human to review and merge.
@@ -26,85 +26,49 @@ Notes from the 2026-12-07 design chat. ✅ = decided, ❓ = still open.
   is nothing to save: no PR, just the notification and a Jira comment, and the
   slot is freed.
 
-## Plan approval by complexity (2026-12-11)
+## Scheduled runs: plan as a record, decide, don't ask (2026-12-11)
 
-- ✅ **Scheduled runs gate the plan by complexity, not never.** Until now the
-  scheduler forced `stages.plan.approval: auto`, so every labelled ticket ran
-  straight to a PR. That is right for small work and wrong for a ticket like
-  "encrypt the database". New mode `by_complexity` (the default for
-  `scheduler.plan_approval`, and usable in `stages.plan.approval` for manual
-  runs): small plans go straight on, large or risky ones post the plan to the
-  ticket and stop in `waiting_plan_approval`; `conveyor_approve_plan` resumes
-  them. The resumed run stays a scheduled run (its labels are still kept).
-- ✅ **The gate should almost never fire.** The point of scheduling is
-  unattended work; a needless stop is a cost, not a safety margin. So the rules
-  are narrow and only escalate on real signals.
-- ✅ **Who decides: the planner, then hard rules, never a vote.** The planner
-  returns `complexity: { verdict: small|large, categories[], reasons[] }`.
-  `engine/skills/run/lib/plan-gate.js` (pure, unit-tested) then marks the plan
-  **large** if any one of these holds, otherwise **small**:
-  - the planner said `large`, or gave no verdict (fail safe);
-  - a category in `stages.plan.complexity.gate_categories`
-    (default `schema, data_migration, security, encryption, auth, payments, infra`);
-  - any migration in the plan (schema/data change), noted extra when irreversible;
-  - more than `max_files` (default 8) non-test files in the touch-set
-    (tests don't make a change riskier, so they are not counted);
-  - a touch-set path matching `risky_paths` (default: migrations, `*.sql`, CI
-    files, Dockerfiles/compose, terraform/k8s/helm/deploy).
-  A "payments" category means changing how money moves, not touching a file in a
-  payments folder; the planner prompt says so. Each list replaces its default
-  when set, so a project can drop e.g. `payments` if it is too noisy.
-- ✅ **Small plans carry their impact in the PR instead.** With no human look
-  before the PR, its description gets an **Impact** section rendered by
-  `plan-gate.js`: complexity verdict, touch-set (kind + why), affected flows,
-  risk, how to verify. Approved large plans carry it too.
-- ✅ **Recorded:** `journal.complexity` `{approval, verdict, gate, reasons}` for
-  every run, the plan in `journal.plan`, and for a gated plan the Jira comment
-  leads with why it waits. Scheduled tickets waiting get the label
-  `conveyor-needs-approval` (the scheduler never re-picks it).
-
-## Scheduler failures you can see, no window storm, slots that come back (2026-12-11)
-
-Found when KB-418 (labelled `scheduled`) was never picked up: every poll's Jira
-search failed ("no project KB") and nothing said so, each poll opened a burst of
-terminal windows, and a gated dummy run held KB's slot-1 for over a day.
-
-- ✅ **The Jira search loads one named MCP server.** `scheduler.mcp_server` (or
-  `tracker.mcp_server`; `mcp_server` in a group) names the Atlassian server; the
-  search runs `claude -p --strict-mcp-config --mcp-config <that server only>`,
-  resolved like Claude Code does (local scope, then `.mcp.json`, then user
-  scope). It is written to a private temp file in `~/.conveyor2` and deleted
-  after. Unset = every configured server, as before. Why: `claude -p` sees only
-  Claude Code's MCP config, never Claude Desktop's connectors, so "use the KB
-  connector" has to be a CLI server; and loading ~40 servers to run one JQL
-  search is slow and was where the windows came from.
-- ✅ **Windows: children get a hidden console, not none.** With `windowsHide`
-  and no inherited handle, Node adds `CREATE_NO_WINDOW`: the child has no
-  console, so each console program it starts (MCP servers wrapped in `cmd`,
-  `npx`, `uv`...) gets a new one, and with Windows Terminal as the default
-  terminal each becomes a terminal window/tab that stays open. One inherited
-  handle (`common.hiddenConsole`: the null device, or the log file) gives the
-  child a hidden console that its descendants share. Checked with the real
-  `claude.exe` and one `cmd`-wrapped MCP server: old options opened 3 Windows
-  Terminal consoles, the new ones none. The run launcher already passed its log
-  handle (so runs were fine); its `git`/`taskkill` calls now use it too, since
-  the detached launcher itself has no console.
-- ✅ **A failed poll is recorded and told.** `scheduler.json` keeps
-  `last_error`, `last_error_at`, `error_streak` per scheduler (top level for a
-  repo's own, `group_health.<name>` for a group), cleared on the next good poll.
-  `conveyor_status` and `conveyor_poll` show it. Notify on the 2nd failure in a
-  row (once per streak, so a broken setup doesn't toast every 7 minutes); a
-  `conveyor_poll` the user ran notifies on any failure. Exceptions in the loop
-  are recorded too, not swallowed. The search's stderr/answer go to
-  `~/.conveyor2/scheduler-search.log`.
-- ✅ **A plan waiting for approval holds its slot for a day, not forever.**
-  `stages.plan.approval_ttl_hours` (default 24, 0 = forever). After it, the slot
-  is freed if it holds nothing unpushed (the plan lives in the run folder and
-  the ticket, and nothing was written yet), the run's `slot_note` says so, and
-  approving later claims a slot again (from base). A slot with work in it is
-  kept, with the reason in the note. Checked from `conveyor_status`,
-  `conveyor_start` and the scheduler loop, so it needs no daemon of its own.
-  `conveyor_status` shows every held slot's age.
+- ✅ **No plan gate for scheduled runs, whatever the ticket.** The scheduler
+  forces `stages.plan.approval: auto`; there is no `scheduler.plan_approval`
+  setting. Runs started by hand keep plain `auto` / `gated`.
+- ✅ **The plan step stays.** The planner still writes a full plan, the plan
+  reviewer still checks it, and for Jira the plan is posted to the ticket **as a
+  record** (approach, touch-set, migrations, risks, decisions), saying the run
+  is proceeding, never asking for confirmation.
+- ✅ **No decisions left for a human.** When the planner, plan reviewer,
+  classifier or implementer meets an open question (scope ambiguity, wording vs
+  intent, a behaviour change, a missing or unfinished sibling ticket), it picks
+  the safer, narrower reading, records `{question, decision, why, by}` and
+  carries on. The planner returns them in the plan's `decisions[]`; later ones
+  go to `<run dir>/decisions.json`. A plan-review misalignment sends the plan
+  back to the planner once, then whatever is open is settled the same way. A
+  `blocked_by` link no longer stops a run: it builds what stands alone. A thin
+  ticket with a goal gets inferred criteria (recorded) instead of
+  `needs_detail`. Example of what this stops: a KB-418 run halted to ask
+  "confirm the admin pages are still wanted" and "the search box behaviour
+  differs from the ticket wording"; now it keeps the pages, takes the narrower
+  reading, and says so in the MR.
+- ✅ **Stopping is for real failures only.** `blocked`, `needs_help`,
+  `plan_rejected`, `env_failed`, `needs_detail` now mean the environment or a
+  tool is broken (can't push, tests can't start, no Jira/GitLab connection),
+  the change needs a secret that doesn't exist, the code can't be found, or the
+  ticket states no goal at all; or, after code exists, the work isn't proven
+  within the fix budget (draft PR). Never a judgment call.
+- ✅ **The MR is where a human reviews it, after the fact.** Its description
+  has an **Impact** section (touch-set, affected flows, risk, how to verify) and
+  a **Decisions made** section (each question, the decision, why), both
+  rendered by `engine/skills/run/lib/pr-sections.js` (unit-tested). The Jira
+  comment on PR open lists the decisions too.
+- ❌ **Removed: the complexity gate** (commit ab88463, same day). It classified
+  each plan small/large (planner verdict plus hard rules: migrations, security/
+  auth/payments/infra categories, file count, risky paths) and stopped large
+  ones in `waiting_plan_approval` until `conveyor_approve_plan`. Removed because
+  the user wants scheduled tickets fully unattended: every scheduled ticket
+  should get its plan prepared and reach an MR with no question or decision
+  waiting on a human, risky ones included; the MR review is the checkpoint.
+  Gone with it: `by_complexity`, `scheduler.plan_approval`,
+  `stages.plan.complexity`, `plan-gate.js`, and the `conveyor-needs-approval`
+  label.
 
 ## What gets removed from Conveyor 1
 

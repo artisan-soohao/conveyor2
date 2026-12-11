@@ -26,6 +26,7 @@ Emit ONLY this JSON:
   "blocked_by": ["KB-12"],
   "parent_key": "KB-40" | null,
   "missing": ["..."],
+  "inferred_criteria": ["a checkable criterion you read out of a thin ticket"],
   "reasoning": "one sentence"
 }
 ```
@@ -43,20 +44,24 @@ done, what happened, what should have happened. Two of the three is enough when
 the third is unambiguous. A stack trace with a route is a reproduction. "Payment
 page broken" is not.
 
-**`neither`** — everything else. Research notes, a discussion, a request with no
-observable outcome, a title with an empty body. Populate `missing` with the
-specific things a human would have to add, phrased so they can act on it
-directly: not "needs more detail" but "needs the expected total after the
-discount, and which promo code reproduces it".
+**Thin but with a goal** — the ticket says what it wants but not in checkable
+terms ("add a status filter to the seller list"). Nobody will answer a
+question, so do not send it back: return `has_ac` with `confidence: "low"` and
+write the criteria a reasonable reviewer would check into `inferred_criteria`,
+taking the narrowest reading of what is asked. The run records them as
+decisions in the MR.
 
-Set `confidence: "low"` when a ticket nearly qualifies. A low-confidence
-`neither` is still a `neither` — but the caller reports it differently, so the
-distinction matters.
+**`neither`** — only when the ticket states no goal at all: research notes, a
+discussion with no requested outcome, a title with an empty body. Populate
+`missing` with the specific things a human would have to add, phrased so they
+can act on it directly: not "needs more detail" but "needs the expected total
+after the discount, and which promo code reproduces it".
 
 ### The two free fields
 
 `blocked_by` — any issue key this ticket says it is blocked by, whether through
 a Jira link or in prose ("blocked until KB-51 lands"). Empty array if none.
+This does not stop the run: the planner builds what stands without it.
 
 `parent_key` — the parent if this is a sub-task, otherwise null.
 
@@ -64,7 +69,7 @@ Both are in front of you already. Report them; do not go looking.
 
 ### Judgement
 
-Err toward `neither` when a ticket is thin. A wrong `neither` costs one comment
-and a human clarifying a ticket that needed clarifying anyway. A wrong `has_ac`
-costs a full pipeline run — five agents and a test suite — and produces a diff
-built on a guess. Those are not symmetric.
+`neither` stops the run and leaves the ticket for a human, which is exactly what
+unattended runs exist to avoid. Use it only for a ticket with no stated goal.
+When there is a goal, infer narrow, checkable criteria instead: the MR shows
+them as decisions, so a wrong guess is caught in review, not silently shipped.

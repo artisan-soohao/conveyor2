@@ -136,14 +136,9 @@ function newId(key) {
 function start({ repo, task, resumeOf, scheduled }) {
   try { expireApprovals({ except: resumeOf ? resumeOf.id : null }); } catch { }   // free slots held past their approval wait before this run needs one
   const cfg = config.load(repo);
-  // An approved plan continues as the same kind of run (a scheduled one keeps its labels).
-  if (resumeOf && scheduled === undefined) {
-    const prev = readJson(path.join(resumeOf.dir, 'task.json'), {});
-    if (prev.scheduled) scheduled = { label: prev.scheduler_label || cfg.scheduler.label };
-  }
-  // Scheduled runs are unattended: by default (by_complexity) only a large or
-  // risky plan stops for approval; a small one goes straight to the PR.
-  if (scheduled) cfg.stages.plan.approval = (scheduled && scheduled.plan_approval) || cfg.scheduler.plan_approval;
+  // Scheduled runs are unattended: the plan is prepared and posted as a record,
+  // never as a question, and the run goes straight on to the PR.
+  if (scheduled) cfg.stages.plan.approval = 'auto';
   const problems = config.problems(cfg);
   if (problems.length) throw new Error(`the project's .conveyor/config.yml has problems:\n- ${problems.join('\n- ')}`);
   const claude = claudeBin();

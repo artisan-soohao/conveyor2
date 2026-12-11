@@ -4,10 +4,10 @@
  * ask Jira (through a short read-only `claude -p` session that uses the Atlassian
  * connector) for tickets labelled scheduler.label,
  * and start a run for each, up
- * in status scheduler.status (default "To Do"), up to scheduler.max_parallel at once. Scheduled runs use
- * scheduler.plan_approval (default by_complexity): a small plan goes straight to an opened PR into
- * scm.pr.target; a large or risky one posts the plan and waits for conveyor_approve_plan. The run itself
- * swaps the label (scheduled -> conveyor-running -> conveyor-pr-open | conveyor-needs-help | conveyor-needs-approval).
+ * in status scheduler.status (default "To Do"), up to scheduler.max_parallel at once. Scheduled runs never
+ * stop for plan approval or a human decision: the plan is posted to the ticket as a record, open questions
+ * are decided and written into the MR, and the run stops at an opened PR into scm.pr.target. The run itself
+ * swaps the label (scheduled -> conveyor-running -> conveyor-pr-open | conveyor-needs-help).
  *
  * Groups (one Jira project, several repos): ~/.conveyor2/scheduler.yml, see
  * the README. A ticket carries a routing label `<route_prefix><repo name>` and
@@ -39,7 +39,7 @@ const runs = require('./runs');
 const { home, readJson, hiddenConsole } = require('../engine/lib/common');
 const { resolveYaml } = require('../engine/lib/yaml');
 const STATE_FILE = () => path.join(home(), 'scheduler.json');
-const DONE_LABELS = ['conveyor-running', 'conveyor-pr-open', 'conveyor-needs-help', 'conveyor-needs-approval'];
+const DONE_LABELS = ['conveyor-running', 'conveyor-pr-open', 'conveyor-needs-help'];
 const REPICK_MS = 24 * 3600 * 1000;
 const FIND_TIMEOUT_MS = 4 * 60 * 1000;
 const FAIL_NOTIFY_AFTER = 2;
@@ -233,7 +233,7 @@ async function poll({ stateKey, label, sc, site, mcpServer, cwd, repoPaths, targ
     if (picked.length >= room) { skipped.push(`${t.key} (waiting for a free run)`); continue; }
     if (st.picked[t.key] && now - st.picked[t.key] < REPICK_MS) { skipped.push(`${t.key} (already picked in the last 24h)`); continue; }
     try {
-      runs.start({ repo: t.repo, task: t.key, scheduled: { label: sc.label, plan_approval: sc.plan_approval } });
+      runs.start({ repo: t.repo, task: t.key, scheduled: { label: sc.label } });
       st.picked[t.key] = now; picked.push(t.name ? `${t.key} -> ${t.name}` : t.key);
     } catch (e) { skipped.push(`${t.key} (${String(e.message).split('\n')[0]})`); }
   }

@@ -31,12 +31,23 @@ unexpected file in the diff is exactly what a reviewer needs pointed out.
 **Do not run git.** No `add`, no `commit`, no `push`, no branch operations. The
 orchestrator owns the index. You write files; that is all.
 
+## Decide, don't ask
+
+Nobody will answer a question. When the plan and the code disagree, the ticket's
+wording and its intent differ, or a change would alter existing behaviour the
+ticket does not mention, decide: take the safer, narrower reading (change less
+existing behaviour, remove nothing not explicitly asked for, keep current
+behaviour where the ticket is silent, follow the codebase's pattern), carry on,
+and record it in `decisions[]`. These go into the MR's **Decisions made**
+section. `blocked` is only for what a decision cannot fix: a broken tool or
+environment.
+
 ## Escalating
 
 You may escalate to planning **once**, by reporting `escalate` with a reason,
-when the work turns out to be materially larger than triaged. Discarding a
-branch and re-planning is cheaper than pushing through and producing a diff
-nobody can review. Do not escalate for something you can simply do.
+when the work turns out to be materially larger than triaged. The run re-plans
+the narrower part and continues; it does not stop. Do not escalate for something
+you can simply do.
 
 ## Reporting
 
@@ -49,6 +60,7 @@ Emit ONLY this JSON when you finish:
   "left_touch_set": [{ "path": "...", "why": "..." }],
   "needs_env_keys": [],
   "notes_for_reviewer": ["the thing you'd want a reviewer to look at hardest"],
+  "decisions": [{ "question": "...", "decision": "...", "why": "...", "by": "implementer" }],
   "reason": "required when status is not done"
 }
 ```

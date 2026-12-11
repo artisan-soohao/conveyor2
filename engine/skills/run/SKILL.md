@@ -24,20 +24,51 @@ Journal helper: `node "$E/skills/run/lib/journal.js" set <path> <json-or-string>
 ## Scheduled tasks (`task.json` has `scheduled: true`)
 
 The scheduler started this run from a Jira ticket carrying the scheduler label
-(`scheduler_label` in `task.json`, else `scheduler.label`, default `scheduled`). Its plan gate
-is `scheduler.plan_approval` (default `by_complexity`, already copied into `stages.plan.approval`
-in `resolved-config.json`): a small plan goes straight on, a large or risky one waits (step 5). Keep the labels
+(`scheduler_label` in `task.json`, else `scheduler.label`, default `scheduled`). It never
+waits for a human: there is no plan gate (`stages.plan.approval` is already `auto` in
+`resolved-config.json`), the plan is posted to the ticket as a record, and every open
+question is decided by the run itself (see "Decide, don't ask"). Keep the labels
 honest, through the `jira-adapter` `tracker.label` binding, reading the ticket's
 current labels first and changing only these (never drop other labels):
 
 - Right after the ticket is read (step 2): remove the scheduler label, add `conveyor-running`.
   If that edit fails, outcome `blocked` ("could not mark the ticket as picked up"): without it the ticket is picked again.
 - At the end: remove `conveyor-running`, add `conveyor-pr-open` for `pr_opened`,
-  `conveyor-needs-approval` for `waiting_plan_approval`,
   otherwise `conveyor-needs-help` (including `needs_detail`, `plan_rejected`, `blocked`, `env_failed`).
-- A resumed run (`resume: true`, plan approved): right after reading the ticket, remove
-  `conveyor-needs-approval` and add `conveyor-running`; end as above.
   A human re-queues a ticket by putting the scheduler label back and removing these.
+
+## Decide, don't ask
+
+Nobody answers questions during a run, and a scheduled run exists precisely so
+that nobody has to. When any step meets an open question (the ticket's wording
+and its evident intent differ, the scope is ambiguous, a change would alter
+existing behaviour, a related or sibling ticket is missing or unfinished, two
+readings are both defensible), the agent that met it **decides and carries on**:
+
+- Pick the **safer, narrower reading**: the one that changes less existing
+  behaviour, removes nothing that is not explicitly asked to go, keeps current
+  behaviour where the ticket is silent, and can be extended later without
+  undoing anything. Between equal options, follow the codebase's existing
+  pattern.
+- **Record it**: `{ "question", "decision", "why", "by" }`. The planner returns
+  its own in the plan's `decisions[]`; append every later one (classify,
+  plan review, implementer, test author, review fixes) to
+  `$CONVEYOR2_RUN_DIR/decisions.json` (a JSON array). They go into the plan
+  comment and the MR's **Decisions made** section (step 11), which is where a
+  human reviews them, after the fact.
+
+Examples: "are the admin pages still wanted?" keep them as they are, note
+it. "The search box behaviour differs from the ticket wording": implement the
+ticket's evident intent with the narrowest change to current behaviour, note
+both readings. "Depends on KB-51, which isn't done": build what this ticket
+can stand on its own, note what is left for KB-51.
+
+Stopping before a PR is reserved for **real failures a decision cannot fix**:
+the environment or a tool is broken (services down, slot setup failed, tests
+cannot start, cannot push, no Jira/GitLab connection), the change needs a
+secret that does not exist, or the ticket states no goal at all. A judgment
+call is never a reason for `blocked`, `plan_rejected`, `needs_detail` or
+`needs_help`.
 
 ## The one rule about endings
 
@@ -51,11 +82,11 @@ node "$E/skills/run/lib/journal.js" set outcome '{"status":"<status>","summary":
 |---|---|
 | `pr_opened` | green: all goals proven, suite passes, PR opened ready for review |
 | `needs_help` | stuck after code exists: a **draft** PR was opened saying what's unproven |
-| `needs_detail` | the task doesn't say what done looks like (no code written) |
-| `plan_rejected` | the planner abstained or the plan reviewer found it misaligned (no code written) |
+| `needs_detail` | the task states no goal at all: an empty body, a discussion with no requested outcome (no code written) |
+| `plan_rejected` | the planner abstained for a reason no decision can fix: a missing secret, code it cannot find (no code written) |
 | `env_failed` | the environment is broken before any code was written: services down, slot setup failed |
-| `waiting_plan_approval` | the plan gate stopped the run (step 5) and the plan is posted for approval |
-| `blocked` | anything else that stops the run before code exists |
+| `waiting_plan_approval` | only a run started by hand in a project with `stages.plan.approval: gated`; never a scheduled run |
+| `blocked` | a tool or the environment stopped the run before code exists (never a judgment call) |
 
 Once code exists in the slot, the only endings are `pr_opened` and
 `needs_help` (step 10), so the work always reaches the remote.
@@ -112,11 +143,15 @@ First: `node "$E/skills/run/lib/journal.js" set stage CLASSIFY` (conveyor_status
 
 Render the task as plain text and invoke the `conveyor-classify` agent.
 
-- `shape: "neither"`: the task doesn't say what done looks like. For Jira, post
-  one comment naming what's missing (its `missing[]`), through redaction (§11).
-  Outcome `needs_detail`. Exit.
-- `blocked_by` names an unresolved issue: outcome `blocked` naming it. Exit.
-- Otherwise record `shape`, `confidence`, `parent_key` in the journal.
+- `shape: "neither"`: the task states no goal at all. For Jira, post
+  one comment naming what's missing (its `missing[]`), through redaction (§12).
+  Outcome `needs_detail`. Exit. A thin ticket that does state a goal is not
+  `neither`: classify returns `inferred_criteria`, use them as the acceptance
+  criteria and record each as a decision.
+- `blocked_by` names an unresolved issue: do not stop. Record a decision
+  ("built what stands without <KEY>; <what is left> waits for it") and hand
+  the blocker to the planner so the plan stays inside what can ship alone.
+- Record `shape`, `confidence`, `parent_key` in the journal.
 
 ## 4. Claim a slot
 
@@ -146,48 +181,46 @@ every later stage.
 
 First: `node "$E/skills/run/lib/journal.js" set stage PLAN` (conveyor_status shows it).
 
-Invoke `conveyor-planner` with the task text and the slot path. If it doesn't
-abstain, invoke `conveyor-plan-reviewer` with the task text and the plan.
+Invoke `conveyor-planner` with the task text, the slot path, and any decisions
+already recorded. If it doesn't abstain, invoke `conveyor-plan-reviewer` with
+the task text and the plan.
 
-- Planner `abstain` set, or reviewer `aligned: false`: no code exists yet.
-  For Jira, comment the plan plus the abstain reason or the reviewer's gaps.
-  Outcome `plan_rejected`. Exit.
-Then decide the gate. Write the plan JSON to `$CONVEYOR2_RUN_DIR/plan.json` and run:
+- Planner `abstain` set: only for what no decision can fix (a secret that does
+  not exist, code it cannot find having looked). No code exists yet. For Jira,
+  comment the abstain reason. Outcome `plan_rejected`. Exit.
+- Reviewer `aligned: false`: do not stop. Invoke the planner **once** more with
+  the reviewer's `gaps` and `scope_concerns`; it revises the plan and records
+  how it settled each as a decision. Whatever is still open after that, settle
+  by the narrower reading and record it in `decisions.json`. Carry on.
 
-```bash
-node "$E/skills/run/lib/plan-gate.js" --plan "$CONVEYOR2_RUN_DIR/plan.json" --config "$CONVEYOR2_RUN_DIR/resolved-config.json"
-```
+Write the final plan to `$CONVEYOR2_RUN_DIR/plan.json` and
+`journal.js set plan <the plan JSON>`. For Jira, post the plan to the ticket
+**as a record, not a question**: approach, touch-set, migrations, risks and
+every decision made so far with its reasoning, through redaction (§12). Say it
+is proceeding; never ask for confirmation.
 
-It prints `{ approval, gate, verdict, reasons[], impact_md }`: `approval` is
-`stages.plan.approval` (`auto`, `gated` or `by_complexity`), `verdict` is
-`small` or `large` from the planner's `complexity` plus hard rules (migrations,
-gated categories, file count, risky paths; `stages.plan.complexity`), and
-`gate` says whether to stop. Do not second-guess it: the rules are the
-project's, and a `small` verdict is what lets an unattended run go on.
-`journal.js set complexity '{"approval":…,"verdict":…,"gate":…,"reasons":[…]}'`
-and `journal.js set plan <the plan JSON>` either way, then:
-
-- `gate: true`: post the plan (Jira comment, or just the journal for text
-  tasks) leading with **why it waits**: the verdict and every reason, then the
-  approach, touch-set, migrations and risks. End the comment with how to
-  continue ("approve with conveyor_approve_plan <run id>"). `journal.js set
-  stage PLAN_GATE`, checkpoint-out, outcome `waiting_plan_approval` (summary
-  names the verdict's first reason). Exit. `conveyor_approve_plan` resumes it.
-- `gate: false`: continue. Keep `impact_md` and the reviewer's
-  `scope_concerns` for the PR body. A `by_complexity` small plan has no human
-  look before the PR, so its Impact section is that look: never drop it.
+- `stages.plan.approval: gated` (only a run started by hand; scheduled runs
+  are always `auto`): end the comment with how to continue ("approve with
+  conveyor_approve_plan <run id>"), `journal.js set stage PLAN_GATE`,
+  checkpoint-out, outcome `waiting_plan_approval`. Exit.
+  `conveyor_approve_plan` resumes it.
+- Otherwise continue straight on. Keep the reviewer's `scope_concerns` for the
+  PR body.
 
 ## 6. Implement, then tests
 
 First: `node "$E/skills/run/lib/journal.js" set stage IMPLEMENT` (conveyor_status shows it).
 
 Invoke `conveyor-implementer` with the plan, the task, and
-`stages.implement.skill` if set. It cannot touch tests. On `needs_env` or
-`blocked`: if it changed nothing, outcome `blocked` with its reason and exit;
-if code exists, go to step 10 (needs help).
+`stages.implement.skill` if set. It cannot touch tests. Append its
+`decisions[]` to `decisions.json`. On `needs_env` or `blocked` (a missing
+secret, a broken tool: never a judgment call): if it changed nothing, outcome
+`blocked` with its reason and exit; if code exists, go to step 10 (needs help).
+On `escalate` (the work is materially larger than planned), re-plan once in
+the same narrower spirit and implement that; do not stop.
 
-Invoke `conveyor-test-author`. It can only touch tests. On `blocked` with code
-present, go to step 10.
+Invoke `conveyor-test-author`. It can only touch tests. Append its decisions
+too. On `blocked` with code present, go to step 10.
 
 ## 7. Goals for the review loop
 
@@ -297,15 +330,19 @@ First: `node "$E/skills/run/lib/journal.js" set stage SHIP` (conveyor_status sho
      `needs_help` with "no GitLab MCP in this session" and the pushed branch name.
    Add `scm.pr.reviewers` if set. Write the body to a file in the run dir first.
 4. PR body (written to `$CONVEYOR2_RUN_DIR/pr-body.md`), in this order: what
-   changed and why (from the plan); the **Impact** section, exactly the
-   `impact_md` from step 5 (touch-set, affected flows, risk, how to verify;
-   for a resumed run, re-run `plan-gate.js` on the journal's `plan` to get it,
-   and add "Plan approved by a human before implementation"); what was proven
-   and how (the ledger table); `least_confident` and the plan reviewer's
-   `scope_concerns`. No Claude or tool attribution footer.
+   changed and why (from the plan); then the **Impact** and **Decisions made**
+   sections exactly as rendered by
+   ```bash
+   node "$E/skills/run/lib/pr-sections.js" --plan "$CONVEYOR2_RUN_DIR/plan.json" --decisions "$CONVEYOR2_RUN_DIR/decisions.json"
+   ```
+   (touch-set, affected flows, risk, how to verify; every question the run
+   decided, with its reasoning; for a resumed run the plan comes back from the
+   journal's `plan`); what was proven and how (the ledger table);
+   `least_confident` and the plan reviewer's `scope_concerns`. No Claude or
+   tool attribution footer.
 5. Never merge, never mark a draft ready, never enable auto-merge.
 6. For Jira (`notify.tracker_comment`), comment on the ticket: PR link,
-   one-paragraph summary, and the ledger outcome; transition to
+   one-paragraph summary, the ledger outcome, and the decisions made (one line each); transition to
    `tracker.states.pr_open` if set.
 7. Record the outcome (`pr_opened`, or `needs_help` from step 10) with the PR
    URL. Exit. The launcher frees the slot and notifies.
@@ -328,4 +365,5 @@ passwords, private keys).
 - Merge, approve, mark ready, or enable auto-merge on any PR.
 - Write or commit `.env`, or invent a secret. A task that needs a new secret
   is `plan_rejected` naming the key.
-- Ask a question. Nobody is there; record an outcome instead.
+- Stop for a judgment call. Decide it, record it, carry on ("Decide, don't ask").
+- Ask a question. Nobody is there: decide it and record the decision.
