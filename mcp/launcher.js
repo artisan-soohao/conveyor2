@@ -8,7 +8,8 @@
  * 1. Starts headless Claude Code with the bundled engine as its plugin and
  *    CONVEYOR2_RUN_DIR set, which is what arms the guardrail hooks.
  * 2. Enforces a wall-clock limit.
- * 3. When Claude exits, reads the outcome the run skill recorded, frees the
+ * 3. When Claude exits, reads the outcome the run skill recorded (or, with none,
+ *    recognises a usage limit and records interrupted + retry_after), frees the
  *    slot if the work is safe (pushed, or none was written), records the final
  *    state, and sends the desktop notification.
  *
@@ -69,7 +70,9 @@ update({ claude_pid: child.pid });
 
 // Raw events go to claude.jsonl; one readable line per action goes to claude.log.
 const raw = fs.openSync(path.join(runDir, 'claude.jsonl'), 'a');
-const fmt = createFormatter(s => fs.writeSync(log, s), s => fs.writeSync(raw, s));
+// The last events are kept in memory to recognise a usage limit when Claude stops.
+let recent = [];
+const fmt = createFormatter(s => fs.writeSync(log, s), s => { fs.writeSync(raw, s); recent.push(s); if (recent.length > 40) recent = recent.slice(-40); });
 child.stdout.setEncoding('utf8');
 child.stdout.on('data', d => fmt.feed(d));
 
@@ -100,6 +103,16 @@ function finish(code, err) {
   clearTimeout(timer);
   const j = readJson(path.join(runDir, 'journal.json'), {});
   let outcome = j.outcome || null;
+  // Stopped by a usage/rate limit: interrupted, with the time it resets, so the
+  // MCP server resumes it from its last completed stage after that (runs.autoResume).
+  const limit = !outcome && !err && !timedOut ? require('./usage-limit').detect(recent.join('')) : null;
+  if (limit) {
+    outcome = {
+      status: 'interrupted', reason: 'usage_limit', retry_after: limit.retry_after, limit_message: limit.message,
+      summary: `stopped by the usage limit (${limit.message}); resumes by itself after ${limit.retry_after}${limit.guessed ? ' (reset time not read; retrying in an hour)' : ''} while Conveyor's MCP server is running`,
+      pr_url: null,
+    };
+  }
   if (!outcome) {
     outcome = {
       status: 'interrupted',

@@ -80,7 +80,8 @@ async function waitDone(id) {
 const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[1];
 
 (async () => {
-  const env = { CONVEYOR2_HOME: HOME, CONVEYOR2_CLAUDE: FAKE, CONVEYOR2_NO_NOTIFY: '1' };
+  // No background scheduler loop: the tests drive polls and auto-resume themselves.
+  const env = { CONVEYOR2_HOME: HOME, CONVEYOR2_CLAUDE: FAKE, CONVEYOR2_NO_NOTIFY: '1', CONVEYOR2_NO_SCHEDULER: '1' };
   const c = new Client(repo, env);
 
   console.log('\nprotocol');
@@ -89,7 +90,7 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
   c.notify('notifications/initialized', {});
   const tl = await c.req('tools/list', {});
   const names = tl.result.tools.map(t => t.name).sort().join(',');
-  check(names === 'conveyor_approve_plan,conveyor_doctor,conveyor_init,conveyor_poll,conveyor_start,conveyor_status', 'lists the six tools', names);
+  check(names === 'conveyor_approve_plan,conveyor_doctor,conveyor_init,conveyor_poll,conveyor_resume,conveyor_start,conveyor_status', 'lists the seven tools', names);
   const bad = await c.req('nope/nope', {});
   check(bad.error && bad.error.code === -32601, 'unknown method is a JSON-RPC error');
 
@@ -411,6 +412,97 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     runsm.expireApprovals({ now: Date.now() + 25 * H });
     const after2 = runJson(g2.id);
     check(!after2.slot_released && /kept .* after 24h waiting for plan approval: it has uncommitted changes/.test(after2.slot_note) && slotState().find(x => x.slot === d2.slot).status === 'claimed', 'a slot with work in it is kept, with the reason in the slot note', JSON.stringify(after2));
+    fs.writeFileSync(cfgFile, goodCfg);
+  }
+
+  console.log('\nan interrupted run continues from its last completed stage');
+  {
+    fs.writeFileSync(cfgFile, goodCfg.replace(/count: \d+/, 'count: 10').replace(/provider: none/, 'provider: jira'));
+    Object.assign(process.env, env);
+    const runsm = require('../runs');
+    const dirOf = id => path.join(HOME, 'runs', fs.readdirSync(path.join(HOME, 'runs')).filter(x => x !== 'tickets')[0], id);
+    const readJ = (id, f) => JSON.parse(fs.readFileSync(path.join(dirOf(id), f), 'utf8'));
+    const remoteFile = (branch, f) => { try { return execFileSync('git', ['show', `${branch}:${f}`], { cwd: remote, encoding: 'utf8' }); } catch { return null; } };
+    fs.writeFileSync(path.join(HOME, 'fake-modes.json'), JSON.stringify({ 'KB-77': 'halfway', 'KB-78': 'halfway', 'KB-79': 'limit' }));
+
+    // conveyor_start on a ticket whose last run was interrupted resumes it by default.
+    let r = await c.call('conveyor_start', { task: 'KB-77' });
+    const h1 = runId(r.text);
+    const dh1 = await waitDone(h1);
+    check(dh1 && dh1.state === 'interrupted' && !dh1.slot_released, 'a run that stops half-way (work uncommitted) is interrupted and keeps its slot', JSON.stringify(dh1));
+    check(Object.keys(readJ(h1, 'journal.json').checkpoints || {}).join() === 'CLASSIFY,PLAN', 'it recorded a checkpoint for each completed stage', JSON.stringify(readJ(h1, 'journal.json').checkpoints));
+    r = await c.call('conveyor_status', { run_id: h1 });
+    check(/resume:  conveyor_resume /.test(r.text), 'conveyor_status says how to resume it', r.text);
+    r = await c.call('conveyor_start', { task: 'KB-77' });
+    const h2 = runId(r.text);
+    check(!r.isError && /Resuming KB-77/.test(r.text) && new RegExp(`last run ${h1} stopped at CLAIMED|last run ${h1} stopped`).test(r.text), 'conveyor_start on that ticket resumes the interrupted run instead of starting over', r.text);
+    const dh2 = await waitDone(h2);
+    const res2 = readJ(h2, 'fake-resume.json');
+    check(dh2 && dh2.outcome.status === 'pr_opened' && dh2.resume_of === h1 && dh2.slot === dh1.slot, 'the resumed run takes the same slot to a PR', JSON.stringify(dh2));
+    check(res2.resume_at === 'IMPLEMENT' && res2.kept.join() === 'CLASSIFY,PLAN' && res2.from === h1, 'it skips the completed stages and starts at the first one left (IMPLEMENT)', JSON.stringify(res2));
+    check(res2.copied.includes('plan.json') && fs.existsSync(path.join(dirOf(h2), 'plan.json')) && readJ(h2, 'journal.json').plan, 'the plan is carried over, not made again', JSON.stringify(res2.copied));
+    const aw = readJ(h2, 'journal.json').adopted_work;
+    check(aw && aw.committed && aw.from_run === h1, 'the uncommitted work it left in the slot is adopted as its own checkpoint commit, not blocked on', JSON.stringify(aw));
+    check(remoteFile(dh2.branch, 'KB-77.txt') !== null && /conveyor: KB-77 checkpoint/.test(execFileSync('git', ['log', '--format=%s', dh2.branch], { cwd: remote, encoding: 'utf8' })), 'the adopted work reaches the remote branch', dh2.branch);
+    r = await c.call('conveyor_status', { run_id: h2 });
+    check(new RegExp(`resumed: from ${h1} at IMPLEMENT`).test(r.text), 'conveyor_status shows the lineage: resumed from <id> at <stage>', r.text);
+    r = await c.call('conveyor_status', { run_id: h1 });
+    check(new RegExp(`continued: as run ${h2}`).test(r.text), 'and the earlier run shows which run continued it', r.text);
+    r = await c.call('conveyor_start', { task: 'KB-77' });
+    const h3 = runId(r.text);
+    check(!/Resuming/.test(r.text), 'a ticket whose last run finished starts fresh', r.text);
+    await waitDone(h3);
+
+    // fresh: true starts over; conveyor_resume continues an explicit run.
+    r = await c.call('conveyor_start', { task: 'KB-78' });
+    const k1 = runId(r.text); await waitDone(k1);
+    fs.writeFileSync(path.join(HOME, 'fake-modes.json'), JSON.stringify({ 'KB-78': 'pr', 'KB-79': 'limit' }));
+    r = await c.call('conveyor_resume', { run_id: h1 });
+    check(r.isError && /cannot be resumed: it finished|already continued|not the latest/.test(r.text), 'conveyor_resume refuses a run that was already continued', r.text);
+    r = await c.call('conveyor_resume', { run_id: k1 });
+    const k2 = runId(r.text);
+    check(!r.isError && /Resuming KB-78 as run/.test(r.text), 'conveyor_resume continues a named interrupted run', r.text);
+    const dk2 = await waitDone(k2);
+    check(dk2 && dk2.outcome.status === 'pr_opened' && readJ(k2, 'fake-resume.json').resume_at === 'IMPLEMENT', 'and it goes on from IMPLEMENT to a PR', JSON.stringify(dk2 && dk2.outcome));
+    r = await c.call('conveyor_resume', { run_id: k2 });
+    check(r.isError && /it finished \(pr_opened\)/.test(r.text), 'a finished run cannot be resumed', r.text);
+
+    // A usage limit: interrupted with retry_after, resumed by itself once it resets.
+    const resetAt = Math.floor(Date.now() / 1000) + 3600;
+    process.env.FAKE_LIMIT_TEXT = `Claude AI usage limit reached|${resetAt}`;
+    const lim = runsm.start({ repo, task: 'KB-79' });
+    const dl = await waitDone(lim.id);
+    check(dl && dl.state === 'interrupted' && dl.outcome.reason === 'usage_limit' && dl.outcome.retry_after === new Date(resetAt * 1000 + 120000).toISOString(),
+      'a run stopped by a usage limit is interrupted with retry_after (the reset time + 2 min)', JSON.stringify(dl && dl.outcome));
+    delete process.env.FAKE_LIMIT_TEXT;
+    r = await c.call('conveyor_status', { run_id: lim.id });
+    check(/resumes: by itself after /.test(r.text), 'conveyor_status says when it resumes by itself', r.text);
+    let ar = runsm.autoResume({ now: resetAt * 1000 });
+    check(ar.some(x => x.id === lim.id && x.waiting_until) && !ar.some(x => x.resumed_as), 'before retry_after it waits', JSON.stringify(ar));
+    ar = runsm.autoResume({ now: resetAt * 1000 + 121000 });
+    const lr = ar.find(x => x.id === lim.id);
+    check(lr && lr.resumed_as && lr.reason === 'usage_limit', 'after retry_after it is resumed automatically', JSON.stringify(ar));
+    const dl2 = await waitDone(lr.resumed_as);
+    const res3 = readJ(lr.resumed_as, 'fake-resume.json');
+    check(dl2 && dl2.outcome.status === 'pr_opened' && res3.resume_at === 'TESTS' && res3.kept.join() === 'CLASSIFY,PLAN,IMPLEMENT', 'it continues after IMPLEMENT (TESTS) to a PR', JSON.stringify(res3));
+    check(runsm.autoResume({ now: resetAt * 1000 + 999999 }).every(x => !x.resumed_as), 'and is not resumed twice');
+
+    // A scheduled run that was interrupted is resumed by the scheduler's next poll.
+    const sch = require('../scheduler');
+    const sc1 = runsm.start({ repo, task: 'halfway through a scheduled ticket', scheduled: { label: 'scheduled' } });
+    const ds1 = await waitDone(sc1.id);
+    check(ds1 && ds1.state === 'interrupted', 'a scheduled run stops half-way', JSON.stringify(ds1 && ds1.outcome));
+    const group = { label: 'scheduled', status: 'To Do', interval_min: 15, max_parallel: 3, route_prefix: 'repo-', repos: { shop: repo } };
+    const sent = [];
+    const pres = await sch.tickGroup('resume-test', group, { find: async () => ({ tickets: [] }), force: true, notify: m => { sent.push(m); return true; } });
+    const again = runsm.allRuns().find(x => x.resume_of === sc1.id);
+    check(again && pres.resumed && pres.resumed.length === 1 && /resumed run/.test(pres.resumed[0]) && sent.some(m => /resumed/.test(m.title)), 'the scheduler resumes the interrupted scheduled run on its next poll', JSON.stringify(pres));
+    const ds2 = again && await waitDone(again.id);
+    check(ds2 && ds2.outcome.status === 'pr_opened' && readJ(again.id, 'task.json').scheduled === true && readJ(again.id, 'task.json').resume_reason === 'scheduled_interrupted' &&
+      readJ(again.id, 'resolved-config.json').stages.plan.approval === 'auto', 'it stays a scheduled run (no plan gate) and goes on to a PR', JSON.stringify(ds2 && ds2.outcome));
+    check(/Scheduler resumed:/.test(sch.describe(pres)), 'the poll result says what it resumed', sch.describe(pres));
+    try { fs.unlinkSync(path.join(HOME, 'scheduler.json')); } catch { }
+    fs.unlinkSync(path.join(HOME, 'fake-modes.json'));
     fs.writeFileSync(cfgFile, goodCfg);
   }
 

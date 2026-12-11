@@ -121,6 +121,55 @@ terminal windows, and a gated dummy run held KB's slot-1 for over a day.
   still ends the run at that limit), and the run skill says to run every agent in
   the foreground and never end the turn while one works.
 
+## Stopped runs resume from their last completed stage (2026-12-11)
+
+KB-418 was restarted three times in one day (a background-wait cutoff, a slot
+"blocked" on its own earlier work, the 5-hour usage limit) and each restart
+redid classify and plan from scratch. Only a plan approval could resume a run.
+
+- ✅ **Checkpoint per stage.** `journal.js checkpoint <STAGE>` at the end of
+  `CLASSIFY PLAN IMPLEMENT TESTS GOALS REVIEW SUITE SHIP`, storing the slot's
+  HEAD, a fingerprint of the ticket text and a hash of the config. IMPLEMENT and
+  TESTS now end with their own `conveyor: <KEY> implement|tests` commit so the
+  work has a sha. The durable per-ticket journal is written by the same call.
+- ✅ **Resume = new run with `resume_of`.** `journal.js resume` (after the slot
+  claim) follows the lineage back to the nearest run that got anywhere, keeps
+  checkpoints whose inputs are unchanged, copies those stages' artifacts and
+  journal fields, and prints `resume_at`. A new run rather than restarting the
+  old one keeps each attempt's log and outcome separate and makes the lineage
+  visible (`resumed from <id> at <stage>`).
+- ✅ **What counts as "inputs changed".** Ticket: summary/description rendered to
+  `ticket.txt`, letters and digits only (Jira's `updated` is useless: the run's
+  own labels and comments bump it). Config: resolved config minus `store`,
+  `scheduler`, `notify` and the plan approval mode (a scheduled resume of a
+  manually gated run must not redo everything). HEAD: the checkpoint's head
+  must be HEAD or reach it through `conveyor:` commits only; any other commit, or
+  a rewritten history, redoes PLAN on. CLASSIFY only depends on the ticket. A
+  plan a human approved is kept unless the ticket changed.
+- ✅ **Runs from before checkpoints** (all of KB-418's): `classify` and `plan` in
+  the journal count as CLASSIFY and PLAN; nothing later is trusted, the work in
+  the slot is.
+- ✅ **A slot adopts its own ticket's leftovers.** Claiming a slot the same task
+  already holds commits uncommitted work as `conveyor: <KEY> checkpoint
+  (uncommitted work kept from run <id>)` on the task branch, and a local branch
+  with unpushed commits is no longer reset to the remote branch. The skill says
+  this is the ticket's own work, never a reason for `blocked` (run …-9c7b ended
+  blocked on exactly that).
+- ✅ **Who resumes.** `conveyor_start <KEY>` resumes the latest run if it is
+  `interrupted` or `env_failed` after its claim (`fresh: true` starts over);
+  `conveyor_resume <run>` also takes `blocked` after the claim. The MCP server's
+  loop and every scheduler poll resume interrupted scheduled runs at once and
+  usage-limited runs after `retry_after`; at most 6 automatic resumes in a row
+  (a run that dies the same way each time stops being retried). `runs.start`
+  takes a machine-wide lock so two MCP servers can't resume the same run twice,
+  and refuses a run that was already continued.
+- ✅ **Usage limits.** With no outcome, the launcher looks at Claude's last
+  events for "You've hit your … limit · resets <time> (<zone>)" (or the older
+  `usage limit reached|<epoch>`) and records `interrupted`, `reason:
+  usage_limit`, `retry_after` = the reset in that zone + 2 min (unreadable: +1h).
+- Open: the automatic resume happens only while an MCP server is up (no OS-level timer);
+  a stage interrupted half-way is continued from the slot's state, not replayed.
+
 ## What gets removed from Conveyor 1
 
 - ✅ **No KB-specific pool script.** Slots come back (see below), but run by
@@ -184,6 +233,7 @@ terminal windows, and a gated dummy run held KB's slot-1 for over a day.
 | `conveyor_status` | where the run is: stage, plan, review ledger, PR link |
 | `conveyor_init` | create the project's `.conveyor/config.yml` and set up its slots |
 | `conveyor_doctor` | check the machine, the project and its slots are ready |
+| `conveyor_resume` | continue a stopped run from its last completed stage |
 | `conveyor_approve_plan` | only if a project turns the plan gate on |
 
 ## What each person needs

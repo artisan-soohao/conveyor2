@@ -26,6 +26,14 @@ Paths used throughout:
 
 Journal helper: `node "$E/skills/run/lib/journal.js" set <path> <json-or-string>`.
 
+**Checkpoints.** When a stage completes, record it:
+`node "$E/skills/run/lib/journal.js" checkpoint <STAGE> '<json>'` (stages, in order:
+`CLASSIFY PLAN IMPLEMENT TESTS GOALS REVIEW SUITE SHIP`). It stores the slot's HEAD,
+the ticket's fingerprint and the config's hash with it. A run that stops part-way
+(usage limit, app closed, Claude exited) is continued later from the first stage
+without a checkpoint, so record each one the moment its stage is done, never in
+a batch at the end.
+
 ## Scheduled tasks (`task.json` has `scheduled: true`)
 
 The scheduler started this run from a Jira ticket carrying the scheduler label
@@ -36,7 +44,8 @@ question is decided by the run itself (see "Decide, don't ask"). Keep the labels
 honest, through the `jira-adapter` `tracker.label` binding, reading the ticket's
 current labels first and changing only these (never drop other labels):
 
-- Right after the ticket is read (step 2): remove the scheduler label, add `conveyor-running`.
+- Right after the ticket is read (step 2): remove the scheduler label, add `conveyor-running`
+  (a resumed run finds `conveyor-running` already there: leave it).
   If that edit fails, outcome `blocked` ("could not mark the ticket as picked up"): without it the ticket is picked again.
 - At the end: remove `conveyor-running`, add `conveyor-pr-open` for `pr_opened`,
   otherwise `conveyor-needs-help` (including `needs_detail`, `plan_rejected`, `blocked`, `env_failed`).
@@ -99,7 +108,39 @@ Once code exists in the slot, the only endings are `pr_opened` and
 The launcher reads this after you exit: it frees the slot when the work is
 safe on the remote (or there was none), sends the desktop notification, and
 shows it in `conveyor_status`. A run that exits with no outcome is reported as
-interrupted and keeps its slot.
+interrupted and keeps its slot; it is continued later from its last checkpoint
+(by itself after a usage limit resets or for a scheduled run, otherwise by
+`conveyor_start`/`conveyor_resume`).
+
+## Resuming a stopped run (`task.json` has `resume: true`)
+
+This run continues an earlier one of the same task (`resume_of`; `resume_reason`
+is `interrupted`, `usage_limit`, `plan_approved`, `scheduled_interrupted` or
+`resumed`). Don't redo what it finished:
+
+1. Steps 0 and 1 as usual. Step 2: read the ticket and fingerprint it as usual.
+2. Step 4: claim the slot. The same slot comes back. If the earlier run left
+   uncommitted work, the claim commits it on the branch as
+   `conveyor: <KEY> checkpoint (...)` and reports it as `adopted_work`: it is
+   **this ticket's own unfinished work**, never foreign WIP and never a reason
+   for `blocked`.
+3. `node "$E/skills/run/lib/journal.js" resume`. It prints `resume_at`, the
+   stages it `kept` and those it will `redo` with the reason (the branch HEAD
+   moved, the ticket was edited, the config changed, or simply not completed),
+   copies the kept stages' artifacts (`plan.json`, `decisions.json`,
+   `goals.json`, `review-r*.json`) into this run dir and their journal fields
+   (`classify`, `plan`, `review.start_sha`, `fix_loops_used`) into the journal.
+4. Go straight to `resume_at`: `CLASSIFY` step 3 · `PLAN` step 5 · `IMPLEMENT`
+   step 6 · `TESTS` step 6 (the test author part) · `GOALS` step 7 · `REVIEW`
+   step 8 (rounds continue from the copied `review-rN.json` numbering and the
+   carried-over budget) · `SUITE` step 9 · `SHIP` step 11 · `DONE` (the earlier
+   run opened its PR but never recorded it): record `pr_opened` with the printed
+   `pr_url`. Skipped stages' outputs are in the run dir and journal; use them.
+   A stage that was interrupted half-way has its partial work in the slot (as
+   commits): continue from it, don't start it over.
+
+Plan approval resumes this way too (`plan_approved`): the approved plan is kept
+unless the ticket changed, so the run goes on to step 6 without stopping again.
 
 ## 0. Launch check
 
@@ -111,7 +152,8 @@ Non-zero exit: stop at once. Record nothing; you have no guardrails.
 
 Then `node "$E/skills/run/lib/journal.js" init` and read `task.json` and
 `resolved-config.json`. `task.json` is `{ "key": "KB-123" | null, "text": "..." | null,
-"branch": "conveyor/kb-123", "resume": false }`. The config has already been
+"branch": "conveyor/kb-123", "resume": false, "resume_of": null, "resume_reason": null }`
+(`resume: true`: see "Resuming a stopped run"). The config has already been
 validated by the launcher; use its values, never guess project facts.
 
 ## 1. Preflight
@@ -138,9 +180,14 @@ First: `node "$E/skills/run/lib/journal.js" set stage TASK` (conveyor_status sho
   ("no Jira connection in this session"), exit.
 - **`text`**: the text is the task. Its key is `task.json`'s `key` (the
   launcher generates one like `TASK-3f2a1c`).
-- **`resume: true`**: this run continues a task whose plan was just approved.
-  `node "$E/skills/run/lib/journal.js" checkpoint-in <KEY>`, then skip to step 4
-  (the same slot comes back), then to step 6.
+
+Then write the task as plain text (summary, description, acceptance criteria;
+for `text`, the text) to `$CONVEYOR2_RUN_DIR/ticket.txt` and fingerprint it:
+`node "$E/skills/run/lib/journal.js" ticket "$CONVEYOR2_RUN_DIR/ticket.txt"`. A
+resumed run compares this with its checkpoints to see whether the ticket changed.
+
+- **`resume: true`**: step 4 next, then `journal.js resume` (see "Resuming a
+  stopped run"); classify only if it says `resume_at: CLASSIFY`.
 
 ## 3. Classify
 
@@ -156,7 +203,8 @@ Render the task as plain text and invoke the `conveyor-classify` agent.
 - `blocked_by` names an unresolved issue: do not stop. Record a decision
   ("built what stands without <KEY>; <what is left> waits for it") and hand
   the blocker to the planner so the plan stays inside what can ship alone.
-- Record `shape`, `confidence`, `parent_key` in the journal.
+- Record `shape`, `confidence`, `parent_key` in the journal as `classify`, then
+  `journal.js checkpoint CLASSIFY '{"shape":"<shape>"}'`.
 
 ## 4. Claim a slot
 
@@ -171,6 +219,13 @@ slot as the journal's `workspace` (stage CLAIMED) itself. Do not set
 The write and push guards use `workspace.path` and `workspace.branch`: until
 they are set you cannot write a file or push anything.
 
+- `adopted_work` in its output: an earlier run of **this same ticket** left
+  uncommitted work in the slot and the claim kept it as a checkpoint commit.
+  It is this ticket's own work: build on it (a resumed run continues from it;
+  a fresh run treats it as a head start and records a decision saying so).
+  Never call it foreign or pre-existing WIP and never end `blocked` over it.
+  With `committed: false` (the slot was on another branch) the files are still
+  there: commit them on the task branch yourself, as `conveyor: <KEY> checkpoint`.
 - `code: "NO_FREE_SLOT"`: outcome `blocked` ("all slots busy"). Exit.
 - Any other failure (setup command failed, fetch failed): outcome `env_failed`
   with the error's last lines. Exit.
@@ -179,8 +234,6 @@ From here on, `cd "$SLOT"` (the claimed path) for all work. For Jira, transition
 to `tracker.states.claimed` if set, reading available transitions first and
 matching by name; a missing transition is noted in the report, not forced.
 
-`node "$E/skills/run/lib/journal.js" checkpoint-out <KEY>` at the end of this and
-every later stage.
 
 ## 5. Plan
 
@@ -199,7 +252,8 @@ the task text and the plan.
   by the narrower reading and record it in `decisions.json`. Carry on.
 
 Write the final plan to `$CONVEYOR2_RUN_DIR/plan.json` and
-`journal.js set plan <the plan JSON>`. For Jira, post the plan to the ticket
+`journal.js set plan <the plan JSON>`, then
+`journal.js checkpoint PLAN '{"aligned": <reviewer verdict>, "plan_file": "plan.json"}'`. For Jira, post the plan to the ticket
 **as a record, not a question**: approach, touch-set, migrations, risks and
 every decision made so far with its reasoning, through redaction (§12). Say it
 is proceeding; never ask for confirmation.
@@ -207,7 +261,7 @@ is proceeding; never ask for confirmation.
 - `stages.plan.approval: gated` (only a run started by hand; scheduled runs
   are always `auto`): end the comment with how to continue ("approve with
   conveyor_approve_plan <run id>"), `journal.js set stage PLAN_GATE`,
-  checkpoint-out, outcome `waiting_plan_approval`. Exit.
+  outcome `waiting_plan_approval`. Exit.
   `conveyor_approve_plan` resumes it.
 - Otherwise continue straight on. Keep the reviewer's `scope_concerns` for the
   PR body.
@@ -224,8 +278,13 @@ secret, a broken tool: never a judgment call): if it changed nothing, outcome
 On `escalate` (the work is materially larger than planned), re-plan once in
 the same narrower spirit and implement that; do not stop.
 
-Invoke `conveyor-test-author`. It can only touch tests. Append its decisions
-too. On `blocked` with code present, go to step 10.
+When the implementer is done: `git add -A && git commit -m "conveyor: <KEY> implement"`
+in the slot, then `journal.js checkpoint IMPLEMENT '{"commit": "<sha>"}'`.
+
+Then `journal.js set stage TESTS` and invoke `conveyor-test-author`. It can only
+touch tests. Append its decisions too. On `blocked` with code present, go to
+step 10. When it is done: `git add -A && git commit -m "conveyor: <KEY> tests"`
+and `journal.js checkpoint TESTS '{"commit": "<sha>", "red_green": "<how the new tests were seen to fail on base and pass on the change, or why not>", "uncovered": [...]}'`.
 
 ## 7. Goals for the review loop
 
@@ -248,7 +307,7 @@ node "$E/skills/run/lib/journal.js" set review.start_sha "$(git -C "$SLOT" rev-p
 ```
 
 `proof.type: "test"` for every behavioural goal; `code` only for what no test
-can observe.
+can observe. Then `journal.js checkpoint GOALS`.
 
 ## 8. Review ⇄ fix (budget: `stages.review.max_fix_loops`, shared with step 9)
 
@@ -256,7 +315,8 @@ First: `node "$E/skills/run/lib/journal.js" set stage REVIEW` (conveyor_status s
 
 Each round:
 
-1. Commit the round in the slot: `git add -A && git commit -m "conveyor: <KEY> round N"`.
+1. Commit the round in the slot: `git add -A && git commit -m "conveyor: <KEY> round N"`
+   (skip the commit if nothing changed).
 2. Run:
    ```bash
    node "$E/review/engine.js" run --repo "$SLOT" \
@@ -266,7 +326,7 @@ Each round:
      --skill "<stages.review.skill or empty>" \
      --json "$CONVEYOR2_RUN_DIR/review-rN.json"
    ```
-3. Exit 0 (pass): go to step 9.
+3. Exit 0 (pass): `journal.js checkpoint REVIEW '{"verdict":"pass","review":"review-rN.json"}'`, go to step 9.
 4. Exit 2 (no verdict: timeout, environment problem, engine error): code
    already exists, so step 10 with the engine's error as the reason. The same
    for exit 1 with non-empty `env_problems`: don't spend budget on a broken
@@ -304,7 +364,8 @@ a mismatch counts as red.
   fail on base), and the last review JSON has `verdict: "pass"` with every goal
   `proven`. Any of these unmet: step 10, naming which.
 
-All met: step 10 is skipped; go to step 11 as **green**.
+All met: `journal.js checkpoint SUITE '{"result":"green"}'`; step 10 is skipped;
+go to step 11 as **green**.
 
 ## 10. Stuck with code: draft PR "needs help"
 
@@ -325,6 +386,9 @@ First: `node "$E/skills/run/lib/journal.js" set stage SHIP` (conveyor_status sho
 2. Push **this run's branch only**: `git push -u <remote> <branch>`. If the
    remote branch already exists from an earlier run, use
    `--force-with-lease`. Never any other branch; the hooks deny it anyway.
+   A resumed run first checks whether a PR for this branch is already open
+   (an earlier run may have opened it before stopping): if so, update that one
+   instead of opening a second.
 3. Open the PR into `scm.pr.target`, naming the target explicitly:
    - GitHub: `gh pr create --base <target> --head <branch> --title "..." --body-file <file>` (+ `--draft` when stuck)
    - GitLab: use the **GitLab MCP** only, never `glab`: the tool whose name ends in
@@ -349,8 +413,8 @@ First: `node "$E/skills/run/lib/journal.js" set stage SHIP` (conveyor_status sho
 6. For Jira (`notify.tracker_comment`), comment on the ticket: PR link,
    one-paragraph summary, the ledger outcome, and the decisions made (one line each); transition to
    `tracker.states.pr_open` if set.
-7. Record the outcome (`pr_opened`, or `needs_help` from step 10) with the PR
-   URL. Exit. The launcher frees the slot and notifies.
+7. `journal.js checkpoint SHIP '{"pr_url":"<url>"}'`, then record the outcome
+   (`pr_opened`, or `needs_help` from step 10) with the PR URL. Exit. The launcher frees the slot and notifies.
 
 If the push or the PR creation itself fails (no `gh` auth or GitLab MCP, network),
 record `needs_help` with the error and the branch name, and `pr_url: null`.

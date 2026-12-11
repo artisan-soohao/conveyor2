@@ -37,6 +37,12 @@
  *   node journal.js checkpoint-out <TICKET-KEY>
  *   node journal.js checkpoint-in <TICKET-KEY>
  *   node journal.js list-parked
+ *   node journal.js ticket <file>              fingerprint the task text (summary + description)
+ *   node journal.js checkpoint <STAGE> [json]  a stage is done: record it with HEAD, ticket and config prints
+ *   node journal.js resume                     continue task.json resume_of from its first stage left
+ *
+ * checkpoint/resume are what make an interrupted run continue where it stopped
+ * instead of starting over: see engine/lib/resume.js.
  *
  * init/read/set operate on the ephemeral journal only and require
  * CONVEYOR2_RUN_DIR. checkpoint-* and list-parked additionally need
@@ -56,6 +62,7 @@ function fail(msg) {
   process.exit(1);
 }
 
+const resume = require('../../../lib/resume');
 const runDir = process.env.CONVEYOR2_RUN_DIR;
 if (!runDir) fail('CONVEYOR2_RUN_DIR is not set');
 
@@ -194,6 +201,65 @@ switch (cmd) {
     break;
   }
 
+  case 'ticket': {
+    const file = process.argv[3];
+    if (!file) fail('usage: journal.js ticket <file with the task text>');
+    let text;
+    try { text = fs.readFileSync(file, 'utf8'); } catch (e) { fail(`cannot read ${file}: ${e.message}`); }
+    const j = readEphemeral();
+    j.ticket_fp = resume.ticketFingerprint(text);
+    writeEphemeral(j);
+    process.stdout.write(JSON.stringify({ ok: true, ticket_fp: j.ticket_fp }) + '\n');
+    break;
+  }
+
+  case 'checkpoint': {
+    const stage = String(process.argv[3] || '').toUpperCase();
+    if (!resume.STAGES.includes(stage)) fail(`usage: journal.js checkpoint <${resume.STAGES.join('|')}> [json]`);
+    let data = {};
+    if (process.argv[4] !== undefined) { try { data = JSON.parse(process.argv[4]); } catch (e) { data = { note: process.argv[4] }; } }
+    const cfg = resolvedConfig();
+    const j = readEphemeral();
+    j.checkpoints = j.checkpoints || {};
+    j.checkpoints[stage] = {
+      ...(data && typeof data === 'object' ? data : { value: data }),
+      at: new Date().toISOString(),
+      head: resume.headOf(j.workspace && j.workspace.path),
+      ticket_fp: j.ticket_fp || null,
+      config_hash: resume.configHash(cfg),
+    };
+    writeEphemeral(j);
+    // Also the durable per-ticket copy (checkpoint-out), when the ticket is known.
+    const key = j.ticket_key || (readJson(path.join(runDir, 'task.json'), {}) || {}).key;
+    if (key) { j.ticket_key = key; writeJson(durableTicketPath(key, cfg), j); writeEphemeral(j); }
+    process.stdout.write(JSON.stringify({ ok: true, stage, checkpoint: j.checkpoints[stage] }, null, 2) + '\n');
+    break;
+  }
+
+  case 'resume': {
+    const cfg = resolvedConfig();
+    const task = readJson(path.join(runDir, 'task.json'), {}) || {};
+    if (!task.resume_of) fail('task.json has no resume_of: this run does not continue another one');
+    const runsDir = expand((cfg.store && cfg.store.runs) || path.dirname(runDir));
+    const src = resume.findSource(runsDir, task.resume_of);
+    if (!src) fail(`run ${task.resume_of} was not found in ${runsDir}`);
+    if (src.task.key && task.key && src.task.key !== task.key) fail(`run ${src.id} is for ${src.task.key}, not ${task.key}`);
+    const live = readEphemeral();
+    const current = { head: resume.headOf(live.workspace && live.workspace.path), ticket_fp: live.ticket_fp || null, config_hash: resume.configHash(cfg) };
+    const { checkpoints, legacy } = resume.checkpointsOf(src.journal, src.dir);
+    const result = resume.evaluate({ checkpoints, current, sourceConfigHash: resume.configHash(src.config), dir: live.workspace && live.workspace.path,
+      planApproved: task.resume_reason === 'plan_approved' });
+    const { journal, copied } = resume.carryOver({ live, src, runDir, result });
+    journal.resume = {
+      from: src.id, requested: task.resume_of, reason: task.resume_reason || null, resume_at: result.resume_at, step: resume.STEP[result.resume_at],
+      kept: result.kept, redo: result.redo, copied, legacy_source: legacy, at: new Date().toISOString(),
+      ticket_compared: !!current.ticket_fp, pr_url: result.resume_at === 'DONE' ? (checkpoints.SHIP && checkpoints.SHIP.pr_url) || null : undefined,
+    };
+    writeEphemeral(journal);
+    process.stdout.write(JSON.stringify(journal.resume, null, 2) + '\n');
+    break;
+  }
+
   default:
-    fail(`unknown command "${cmd}" (expected init|read|set|checkpoint-out|checkpoint-in|list-parked)`);
+    fail(`unknown command "${cmd}" (expected init|read|set|checkpoint|resume|ticket|checkpoint-out|checkpoint-in|list-parked)`);
 }

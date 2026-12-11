@@ -3,7 +3,7 @@
  * Conveyor 2 MCP server: the front door. Stdio JSON-RPC (newline-delimited),
  * no dependencies. Works the same whether Claude Code or Claude Desktop starts it.
  *
- * Tools: conveyor_start, conveyor_status, conveyor_approve_plan, conveyor_init,
+ * Tools: conveyor_start, conveyor_status, conveyor_resume, conveyor_approve_plan, conveyor_init,
  * conveyor_doctor. The actual work happens in a detached background Claude Code
  * run (see launcher.js); these tools return immediately.
  */
@@ -43,11 +43,13 @@ const TOOLS = [
       'Use when the user names a task to work on ("work on KB-123", "start task: add CSV export to orders"). Returns at once with a run id; ' +
       'the user gets a desktop notification (and a Jira comment) when the PR is open or the run needs help. ' +
       'ONE task per call: if the user names several tickets, call this once per ticket (in parallel), never several tickets in one call. ' +
-      'Each run is its own session with its own slot, branch and PR, and its review is done by a separate, independent reviewer agent.',
+      'Each run is its own session with its own slot, branch and PR, and its review is done by a separate, independent reviewer agent. ' +
+      'If the ticket\'s last run stopped part-way (interrupted, or env_failed after claiming its slot), this continues that run from its last completed stage instead of starting over; pass fresh: true to start over.',
     inputSchema: {
       type: 'object',
       properties: {
         task: { type: 'string', description: 'A ticket key (e.g. KB-123) or a plain-text description of the work.' },
+        fresh: { type: 'boolean', description: 'Start over from the beginning even if the ticket\'s last run could be resumed.' },
         repo: { type: 'string', description: 'The project folder. Optional in Claude Code (defaults to the current project).' },
       },
       required: ['task'],
@@ -64,6 +66,12 @@ const TOOLS = [
       'Each picks up Jira tickets with the scheduler label in the configured status (default To Do) and starts a run for each, up to max_parallel. ' +
       'They also run by themselves every interval_min while Claude is open.',
     inputSchema: { type: 'object', properties: { repo: { type: 'string' } } },
+  },
+  {
+    name: 'conveyor_resume',
+    description: 'Continue a run that stopped part-way (interrupted: usage limit, app closed, Claude exited; or env_failed/blocked after claiming its slot) from its last completed stage. ' +
+      'Completed stages are skipped unless their inputs changed (the branch moved, the ticket was edited, or the config changed); work left in its slot is kept.',
+    inputSchema: { type: 'object', properties: { run_id: { type: 'string' } }, required: ['run_id'] },
   },
   {
     name: 'conveyor_approve_plan',
@@ -127,7 +135,18 @@ function describeRun(r, detail) {
     `  branch:  ${r.branch}`,
     `  state:   ${r.state}${r.stage ? ` (stage ${r.stage})` : ''}`,
   ];
+  if (r.resume_of) {
+    const j = r.journal_resume || {};
+    const at = j.resume_at || r.resume_from_stage;
+    const why = { usage_limit: 'after the usage limit reset', plan_approved: 'plan approved', scheduled_interrupted: 'scheduled run, interrupted' }[r.resume_reason] || '';
+    let s = `  resumed: from ${r.resume_of}${at ? ` at ${at}` : ''}${why ? ` (${why})` : ''}`;
+    if (j.redo && j.redo.length && j.redo[0].reason !== 'not completed') s += `; redoing ${j.redo[0].stage} on: ${j.redo[0].reason}`;
+    lines.push(s);
+  }
   if (o.status) lines.push(`  outcome: ${o.status}${o.summary ? ` — ${o.summary}` : ''}`);
+  if (r.resumed_by) lines.push(`  continued: as run ${r.resumed_by}`);
+  else if (o.retry_after && r.state === 'interrupted') lines.push(`  resumes: by itself after ${o.retry_after} (while Conveyor's MCP server is running), or now with conveyor_resume ${r.id}`);
+  else if (r.resumable) lines.push(`  resume:  conveyor_resume ${r.id} (or conveyor_start ${r.key}) continues it from its last completed stage`);
   if (o.pr_url) lines.push(`  PR:      ${o.pr_url}`);
   if (r.slot || (r.workspace && r.workspace.slot)) {
     let s = `  slot:    ${r.slot || r.workspace.slot}${r.slot_released ? (r.slot_note ? ` (${r.slot_note})` : ' (freed)') : r.slot_note ? ` (${r.slot_note})` : ''}`;
@@ -163,19 +182,31 @@ function describeRun(r, detail) {
 }
 
 const handlers = {
-  conveyor_start({ task, repo }) {
+  conveyor_start({ task, repo, fresh }) {
     const root = resolveRepo(repo);
-    const r = runs.start({ repo: root, task });
+    const r = runs.start({ repo: root, task, fresh: !!fresh });
+    if (r.resume_of) {
+      return `Resuming ${r.key} in the background as run ${r.id}: its last run ${r.resume_of} stopped${r.resume_from_stage ? ` at ${r.resume_from_stage}` : ''}, ` +
+        'so completed stages are skipped (unless the branch, ticket or config changed) and work in its slot is kept. Pass fresh: true to start over instead. ' +
+        'Use conveyor_status to follow it.';
+    }
     return `Started ${r.key} in the background (run ${r.id}).\n` +
       `Branch ${r.branch}, project ${r.repo}.\n` +
       'It will plan, implement, test, review and open a PR on its own. You will get a desktop notification when it finishes; ' +
       'use conveyor_status to follow it.';
   },
+  conveyor_resume({ run_id }) {
+    if (!run_id) throw new Error('name the run to resume (run_id); conveyor_status lists recent runs.');
+    const r = runs.resume(run_id);
+    return `Resuming ${r.key} as run ${r.id}, from run ${run_id}${r.resume_from_stage ? ` (stopped at ${r.resume_from_stage})` : ''}. ` +
+      'Completed stages are skipped unless the branch, ticket or config changed. Follow it with conveyor_status.';
+  },
   conveyor_status({ run_id }) {
     try { runs.expireApprovals(); } catch { }
-    if (run_id) return describeRun(runs.current(runs.findRun(run_id)), true);
+    const all = runs.allRuns();
+    if (run_id) return describeRun(runs.withLineage(runs.current(runs.findRun(run_id)), all), true);
     const head = [scheduler.describeHealth(), slotHolders()].filter(Boolean);
-    const list = runs.allRuns().slice(0, 10).map(runs.current);
+    const list = all.slice(0, 10).map(runs.current).map(r => runs.withLineage(r, all));
     if (!list.length) return [...head, 'No Conveyor runs on this machine yet. Start one with conveyor_start.'].join('\n\n');
     return [...head, ...list.map(r => describeRun(r, false))].join('\n\n');
   },

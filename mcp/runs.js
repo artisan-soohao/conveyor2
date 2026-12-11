@@ -4,7 +4,7 @@
  *
  * A run is a folder: <store.runs>/<run-id>/ with
  *   run.json             what the MCP server and launcher know (state, pid, outcome)
- *   task.json            what the run skill reads (key/text/branch/resume)
+ *   task.json            what the run skill reads (key/text/branch/resume, resume_of, resume_reason)
  *   resolved-config.json the project's config, resolved once, read by the hooks
  *   journal.json         the run skill's and hooks' working state
  *   claude.log           the background Claude Code session's output
@@ -13,7 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
-const { home, readJson, writeJson, slug, fill, which, IS_WIN } = require('../engine/lib/common');
+const { home, readJson, writeJson, slug, fill, which, IS_WIN, withLock } = require('../engine/lib/common');
 const config = require('../engine/lib/config');
 
 const ENGINE = path.join(__dirname, '..', 'engine');
@@ -68,13 +68,23 @@ function current(r) {
   const outcome = r.outcome || j.outcome || null;
   let active_at = null;
   for (const f of ['journal.json', 'claude.log']) { try { const m = fs.statSync(path.join(r.dir, f)).mtime.toISOString(); if (!active_at || m > active_at) active_at = m; } catch { } }
-  let reviews = 0; try { reviews = fs.readdirSync(r.dir).filter(f => /^review-rd+.json$/.test(f)).length; } catch { }
-  const out = { ...r, state, stage: j.stage || null, outcome, workspace: j.workspace || null, active_at, reviews, test_runs: (j.test_runs || []).length };
+  let reviews = 0; try { reviews = fs.readdirSync(r.dir).filter(f => /^review-r\d+\.json$/.test(f)).length; } catch { }
+  const out = { ...r, state, stage: j.stage || null, outcome, workspace: j.workspace || null, active_at, reviews, test_runs: (j.test_runs || []).length,
+    journal_resume: j.resume || null };
   // A plan waiting for approval holds its slot; say since when, and for how long it may.
   if (outcome && outcome.status === 'waiting_plan_approval' && r.slot && !r.slot_released) {
     out.slot_held_since = r.finished_at || null;
     out.approval_ttl_hours = approvalTtl(r);
   }
+  return out;
+}
+
+/* Lineage for conveyor_status: which run continued this one, and whether it could be resumed now. */
+function withLineage(r, all = allRuns()) {
+  const next = all.find(x => x.resume_of === r.id);
+  const out = { ...r, resumed_by: next ? next.id : null };
+  const newer = all.find(x => x.key === r.key && path.resolve(x.repo).toLowerCase() === path.resolve(r.repo).toLowerCase());
+  out.resumable = !next && newer && newer.id === r.id && !whyNotResumable(r, 'explicit');
   return out;
 }
 
@@ -133,7 +143,41 @@ function newId(key) {
   return `${slug(key, 24)}-${stamp}-${crypto.randomBytes(2).toString('hex')}`;
 }
 
-function start({ repo, task, resumeOf, scheduled }) {
+/* A run's slot claim, from run.json or its journal. */
+function claimedSlot(r) {
+  return r.slot || (r.workspace && r.workspace.slot) || ((readJson(path.join(r.dir, 'journal.json'), {}) || {}).workspace || {}).slot || null;
+}
+
+/*
+ * Can this run be continued from where it stopped? `how`:
+ *   'start'    conveyor_start / the scheduler starting the same ticket again: interrupted, or env_failed after the claim
+ *   'explicit' conveyor_resume: also blocked after the claim
+ * Returns null if it can, else the reason it cannot. `r` is current(...).
+ */
+function whyNotResumable(r, how = 'start') {
+  if (r.state === 'running' || r.state === 'starting') return `it is still running`;
+  const st = r.outcome && r.outcome.status;
+  if (r.state === 'interrupted' || st === 'interrupted') return null;
+  const afterClaim = ['env_failed', ...(how === 'explicit' ? ['blocked'] : [])];
+  if (afterClaim.includes(st)) return claimedSlot(r) ? null : `it ended ${st} before claiming a slot, so there is nothing to continue: start it again`;
+  if (st === 'waiting_plan_approval') return 'it is waiting for plan approval: use conveyor_approve_plan';
+  return `it finished (${st || r.state})`;
+}
+
+/* The newest run of a task in a project, refreshed. */
+function latestFor(key, repo) {
+  const norm = p => path.resolve(p).toLowerCase();
+  const r = allRuns().find(x => x.key === key && norm(x.repo) === norm(repo));
+  return r ? current(r) : null;
+}
+
+function start(opts) {
+  // One at a time on this machine: two MCP servers (Code + Desktop) must not start or resume the same task twice.
+  fs.mkdirSync(home(), { recursive: true });
+  return withLock(home(), () => startLocked(opts));
+}
+
+function startLocked({ repo, task, resumeOf, scheduled, fresh, reason, auto }) {
   try { expireApprovals({ except: resumeOf ? resumeOf.id : null }); } catch { }   // free slots held past their approval wait before this run needs one
   const cfg = config.load(repo);
   // Scheduled runs are unattended: the plan is prepared and posted as a record,
@@ -145,8 +189,21 @@ function start({ repo, task, resumeOf, scheduled }) {
   if (!claude) throw new Error('the `claude` CLI was not found. Install Claude Code (https://docs.claude.com/claude-code) or set CONVEYOR2_CLAUDE to its full path.');
 
   let key, text = null, resume = false;
+  if (!resumeOf && !fresh) {
+    // A ticket whose last run stopped part-way continues from there rather than starting over.
+    const t = String(task || '').trim();
+    if (KEY_RE.test(t)) {
+      const last = latestFor(t, cfg.project.repo);
+      if (last && !whyNotResumable(last, 'start')) { resumeOf = last; reason = reason || (last.outcome && last.outcome.reason) || 'interrupted'; }
+    }
+  }
   if (resumeOf) {
     key = resumeOf.key; text = resumeOf.text; resume = true;
+    const already = allRuns().find(x => x.resume_of === resumeOf.id);
+    if (already) throw new Error(`run ${resumeOf.id} was already continued as run ${already.id}.`);
+    // A resumed scheduled run stays scheduled: still unattended, still no plan gate.
+    const prevTask = readJson(path.join(resumeOf.dir, 'task.json'), {}) || {};
+    if (!scheduled && prevTask.scheduled) { scheduled = { label: prevTask.scheduler_label || cfg.scheduler.label }; cfg.stages.plan.approval = 'auto'; }
   } else {
     const t = String(task || '').trim();
     if (!t) throw new Error('name a task: a ticket key like KB-123, or a description of the work.');
@@ -168,11 +225,16 @@ function start({ repo, task, resumeOf, scheduled }) {
   const dir = path.join(cfg.store.runs, id);
   fs.mkdirSync(dir, { recursive: true });
   writeJson(path.join(dir, 'resolved-config.json'), cfg);
-  writeJson(path.join(dir, 'task.json'), { key, text, branch, resume, resume_of: resumeOf ? resumeOf.id : null, scheduled: !!scheduled, scheduler_label: scheduled && scheduled.label ? scheduled.label : (scheduled ? cfg.scheduler.label : null) });
+  const prevJournal = resumeOf ? readJson(path.join(resumeOf.dir, 'journal.json'), {}) || {} : {};
+  const resumeReason = resumeOf ? (reason || 'interrupted') : null;
+  writeJson(path.join(dir, 'task.json'), { key, text, branch, resume, resume_of: resumeOf ? resumeOf.id : null, resume_reason: resumeReason,
+    scheduled: !!scheduled, scheduler_label: scheduled && scheduled.label ? scheduled.label : (scheduled ? cfg.scheduler.label : null) });
   writeJson(path.join(dir, 'journal.json'), {});
   const run = {
     id, key, text, branch, repo: cfg.project.repo, project: cfg.project.slug,
     state: 'starting', started_at: new Date().toISOString(), resume_of: resumeOf ? resumeOf.id : null,
+    resume_reason: resumeReason, resume_from_stage: resumeOf ? prevJournal.stage || resumeOf.stage || null : null,
+    auto_resumes: auto ? (resumeOf.auto_resumes || 0) + 1 : 0,
     claude, engine: ENGINE,
   };
   writeJson(path.join(dir, 'run.json'), run);
@@ -195,7 +257,56 @@ function approvePlan(id) {
   if (status !== 'waiting_plan_approval') {
     throw new Error(`run ${id} is not waiting for plan approval (state: ${r.state}${status ? `, outcome: ${status}` : ''}).`);
   }
-  return start({ repo: r.repo, resumeOf: r });
+  return start({ repo: r.repo, resumeOf: r, reason: 'plan_approved' });
+}
+
+/* conveyor_resume: continue a stopped run from its last completed stage. */
+function resume(id) {
+  const r = current(findRun(id));
+  const why = whyNotResumable(r, 'explicit');
+  if (why) throw new Error(`run ${id} cannot be resumed: ${why}.`);
+  const last = latestFor(r.key, r.repo);
+  if (last && last.id !== r.id) throw new Error(`run ${id} is not the latest run of ${r.key} (${last.id} is${last.resume_of === r.id ? ', and it already continues this one' : ''}). Resume that one instead.`);
+  return start({ repo: r.repo, resumeOf: r, reason: (r.outcome && r.outcome.reason) || 'resumed' });
+}
+
+/* Consecutive automatic resumes allowed before a run is left for a human (a run that dies the same way every time). */
+const MAX_AUTO_RESUMES = 6;
+
+/*
+ * Runs that continue by themselves, called by the MCP server's scheduler loop
+ * and by every scheduler poll:
+ *   - an interrupted run with retry_after (a usage limit), once that time has passed;
+ *   - an interrupted scheduled run (nobody is there to restart it), at once.
+ * Only the latest run of each task, never one already continued, and at most
+ * MAX_AUTO_RESUMES in a row. repoPaths limits it to some projects. Returns what it did.
+ */
+function autoResume({ now = Date.now(), repoPaths = null, startFn = start } = {}) {
+  const roots = repoPaths ? new Set(repoPaths.map(p => path.resolve(p).toLowerCase())) : null;
+  const seen = new Set();
+  const out = [];
+  for (const raw of allRuns()) {
+    const tag = `${path.resolve(raw.repo).toLowerCase()}|${raw.key}`;
+    if (seen.has(tag)) continue;
+    seen.add(tag);   // newest first: only the latest run of each task counts
+    if (roots && !roots.has(path.resolve(raw.repo).toLowerCase())) continue;
+    const r = current(raw);
+    if (r.state !== 'interrupted') continue;
+    const o = r.outcome || {};
+    const task = readJson(path.join(r.dir, 'task.json'), {}) || {};
+    let reason = null;
+    if (o.retry_after) {
+      if (now < Date.parse(o.retry_after)) { out.push({ id: r.id, key: r.key, waiting_until: o.retry_after }); continue; }
+      reason = 'usage_limit';
+    } else if (task.scheduled) reason = 'scheduled_interrupted';
+    else continue;
+    if ((r.auto_resumes || 0) >= MAX_AUTO_RESUMES) { out.push({ id: r.id, key: r.key, gave_up: `${MAX_AUTO_RESUMES} automatic resumes in a row` }); continue; }
+    try {
+      const n = startFn({ repo: r.repo, resumeOf: r, reason, auto: true });
+      out.push({ id: r.id, key: r.key, resumed_as: n.id, reason });
+    } catch (e) { out.push({ id: r.id, key: r.key, error: e.message }); }
+  }
+  return out;
 }
 
 function logTail(dir, lines = 15) {
@@ -211,4 +322,5 @@ function lastReview(dir) {
   return files.length ? readJson(path.join(dir, files[files.length - 1]), null) : null;
 }
 
-module.exports = { ENGINE, KEY_RE, claudeBin, claudeCommand, expireApprovals, allRuns, findRun, current, start, approvePlan, logTail, lastReview, pidAlive };
+module.exports = { ENGINE, KEY_RE, MAX_AUTO_RESUMES, claudeBin, claudeCommand, expireApprovals, allRuns, findRun, current, start, approvePlan, resume, autoResume,
+  whyNotResumable, latestFor, withLineage, logTail, lastReview, pidAlive };

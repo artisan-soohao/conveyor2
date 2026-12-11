@@ -13,6 +13,10 @@
  * the README. A ticket carries a routing label `<route_prefix><repo name>` and
  * the run starts in that repo, which keeps its own .conveyor/config.yml.
  *
+ * Each poll (and the loop, every few minutes) first resumes runs that stopped part-way:
+ * interrupted scheduled runs at once, usage-limited runs once their retry_after has
+ * passed (runs.autoResume). They continue from their last completed stage.
+ *
  * State: ~/.conveyor2/scheduler.json { last_tick, groups: { name: last_tick }, picked: { KEY: ts },
  * last_error, last_error_at, error_streak, group_health: { name: { last_error, ... } } }.
  * Several MCP servers (Code + Desktop) may be up: last_tick is claimed before
@@ -208,18 +212,26 @@ function failed({ stateKey, label, error, now, force, notify = notifyDesktop }) 
   return { picked: [], skipped: [], error, error_streak: streak };
 }
 
-/* One poll of one scheduler (a repo's own, or a group). `find` and `notify` are injectable for tests. */
-async function poll({ stateKey, label, sc, site, mcpServer, cwd, repoPaths, target, find, force, now, notify = notifyDesktop }) {
+/* One poll of one scheduler (a repo's own, or a group). `find`, `notify` and `resumeStart` are injectable for tests. */
+async function poll({ stateKey, label, sc, site, mcpServer, cwd, repoPaths, target, find, force, now, notify = notifyDesktop, resumeStart = runs.start }) {
   const state = readState();
   const last = stateKey ? (state.groups || {})[stateKey] : state.last_tick;
   if (!force && last && now - last < sc.interval_min * 60000 * 0.8) return { picked: [], skipped: [], error: null, throttled: true };
   if (stateKey) { state.groups = state.groups || {}; state.groups[stateKey] = now; } else state.last_tick = now;
   writeState(state);   // claimed before the slow part
 
+  // Interrupted scheduled runs (and usage-limited ones whose limit has reset) continue
+  // from their last completed stage: their tickets are labelled conveyor-running, so
+  // the Jira search would never find them again.
+  let resumed = [];
+  try { resumed = runs.autoResume({ now, repoPaths, startFn: resumeStart }).filter(x => x.resumed_as); } catch (e) { process.stderr.write(`conveyor: auto-resume failed: ${e.message}\n`); }
+
   const roots = new Set(repoPaths.map(p => path.resolve(p).toLowerCase()));
   const active = runs.allRuns().map(runs.current).filter(r => roots.has(path.resolve(r.repo).toLowerCase()) && (r.state === 'running' || r.state === 'starting'));
   const room = sc.max_parallel - active.length;
-  if (room <= 0) return { picked: [], skipped: [], error: null, full: true };
+  const resumedLines = resumed.map(x => `${x.key} (resumed run ${x.id} as ${x.resumed_as})`);
+  if (resumedLines.length) notify({ title: 'Conveyor: resumed', body: resumedLines.join(', ') });
+  if (room <= 0) return { picked: [], skipped: [], resumed: resumedLines, error: null, full: true };
 
   let found;
   try { found = await find(cwd, sc, site, mcpServer); } catch (e) { found = { error: `Jira search crashed: ${(e && e.message) || e}` }; }
@@ -231,7 +243,9 @@ async function poll({ stateKey, label, sc, site, mcpServer, cwd, repoPaths, targ
   const st = readState(); st.picked = st.picked || {};
   for (const t of routed) {
     if (picked.length >= room) { skipped.push(`${t.key} (waiting for a free run)`); continue; }
-    if (st.picked[t.key] && now - st.picked[t.key] < REPICK_MS) { skipped.push(`${t.key} (already picked in the last 24h)`); continue; }
+    // A ticket whose last run stopped part-way is not held back by the 24h rule: starting it resumes that run.
+    const last = st.picked[t.key] && now - st.picked[t.key] < REPICK_MS ? runs.latestFor(t.key, t.repo) : null;
+    if (st.picked[t.key] && now - st.picked[t.key] < REPICK_MS && !(last && !runs.whyNotResumable(last, 'start'))) { skipped.push(`${t.key} (already picked in the last 24h)`); continue; }
     try {
       runs.start({ repo: t.repo, task: t.key, scheduled: { label: sc.label } });
       st.picked[t.key] = now; picked.push(t.name ? `${t.key} -> ${t.name}` : t.key);
@@ -240,11 +254,11 @@ async function poll({ stateKey, label, sc, site, mcpServer, cwd, repoPaths, targ
   for (const k of Object.keys(st.picked)) if (now - st.picked[k] > 7 * 86400000) delete st.picked[k];
   writeState(st);
   if (picked.length) notify({ title: 'Conveyor: scheduled pickup', body: picked.join(', ') });
-  return { picked, skipped, error: null };
+  return { picked, skipped, resumed: resumedLines, error: null };
 }
 
 /* A repo's own scheduler (scheduler: in its .conveyor/config.yml). */
-async function tick(repo, { find = findCandidates, force = false, now = Date.now(), notify = notifyDesktop } = {}) {
+async function tick(repo, { find = findCandidates, force = false, now = Date.now(), notify = notifyDesktop, resumeStart } = {}) {
   const cfg = config.load(repo);
   const sc = cfg.scheduler;
   if (!sc.enabled) return { picked: [], skipped: [], error: 'scheduler is not enabled in .conveyor/config.yml' };
@@ -252,15 +266,15 @@ async function tick(repo, { find = findCandidates, force = false, now = Date.now
   const problems = config.problems(cfg);
   if (problems.length) return failed({ stateKey: null, label, error: `.conveyor/config.yml: ${problems.join('; ')}`, now, force, notify });
   return poll({ stateKey: null, label, sc, site: cfg.tracker.site, mcpServer: sc.mcp_server || cfg.tracker.mcp_server || null,
-    cwd: repo, repoPaths: [cfg.project.repo], find, force, now, notify,
+    cwd: repo, repoPaths: [cfg.project.repo], find, force, now, notify, resumeStart,
     target: tickets => ({ routed: tickets.map(t => ({ key: t.key, repo })), unrouted: [] }) });
 }
 
 /* A group: one Jira project, several repos. */
-async function tickGroup(name, group, { find = findCandidates, force = false, now = Date.now(), notify = notifyDesktop } = {}) {
+async function tickGroup(name, group, { find = findCandidates, force = false, now = Date.now(), notify = notifyDesktop, resumeStart } = {}) {
   const first = Object.values(group.repos)[0];
   return poll({ stateKey: name, label: `group ${name}`, sc: group, site: group.site, mcpServer: group.mcp_server || null,
-    cwd: first, repoPaths: Object.values(group.repos), find, force, now, notify,
+    cwd: first, repoPaths: Object.values(group.repos), find, force, now, notify, resumeStart,
     target: tickets => route(tickets, group) });
 }
 
@@ -313,6 +327,11 @@ function startLoop(resolveRepo) {
   const run = () => {
     // Plans left waiting past stages.plan.approval_ttl_hours give their slot back.
     try { runs.expireApprovals(); } catch (e) { process.stderr.write(`conveyor: approval expiry failed: ${e.message}\n`); }
+    // Runs stopped by a usage limit continue once it resets; interrupted scheduled runs continue at once.
+    try {
+      const done = runs.autoResume().filter(x => x.resumed_as);
+      if (done.length) notifyDesktop({ title: 'Conveyor: resumed', body: done.map(x => `${x.key} (${x.reason === 'usage_limit' ? 'usage limit reset' : 'interrupted'})`).join(', ') });
+    } catch (e) { process.stderr.write(`conveyor: auto-resume failed: ${e.message}\n`); }
     pollAll(resolveRepo).catch(e => {
       process.stderr.write(`conveyor: scheduler poll crashed: ${e && e.stack || e}\n`);
       try { failed({ stateKey: null, label: 'scheduler', error: `poll crashed: ${(e && e.message) || e}`, now: Date.now() }); } catch { }
@@ -329,7 +348,9 @@ function describe(r) {
   if (r.error) return `Scheduler: ${r.error}${r.error_streak > 1 ? ` (${r.error_streak} failed polls in a row)` : ''}`;
   if (r.throttled) return 'Scheduler: polled recently; try again later.';
   if (r.full) return 'Scheduler: all scheduled-run slots are busy.';
-  const out = [r.picked.length ? `Scheduler picked up: ${r.picked.join(', ')}. Follow them with conveyor_status.` : 'Scheduler: no new labelled tickets.'];
+  const out = [];
+  if (r.resumed && r.resumed.length) out.push(`Scheduler resumed: ${r.resumed.join(', ')}.`);
+  out.push(r.picked.length ? `Scheduler picked up: ${r.picked.join(', ')}. Follow them with conveyor_status.` : 'Scheduler: no new labelled tickets.');
   if (r.skipped.length) out.push('Skipped: ' + r.skipped.join('; '));
   return out.join('\n');
 }

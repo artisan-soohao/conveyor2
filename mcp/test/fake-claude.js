@@ -7,7 +7,11 @@
  *   pr       claim a slot, commit a change, push the branch, record pr_opened
  *   crash    claim a slot, commit locally, exit 1 with no outcome
  *   gate     claim a slot, record waiting_plan_approval
- *   (resume) a resumed run claims the same slot, pushes, records pr_opened
+ *   halfway  claim, checkpoint CLASSIFY + PLAN, leave work uncommitted, exit 1 with no outcome
+ *   limit    claim, checkpoint CLASSIFY + PLAN + IMPLEMENT, then stop on a usage limit (FAKE_LIMIT_TEXT)
+ *   (resume) a resumed run claims the same slot, runs journal.js resume (kept in
+ *            fake-resume.json), checkpoints what is left, pushes, records pr_opened
+ * The mode of a ticket-key task comes from $CONVEYOR2_HOME/fake-modes.json { "KB-1": "halfway" }.
  * A scheduled (or resumed) run also writes plan.json and pr-body.md, with the
  * real pr-sections.js rendering Impact and Decisions made.
  */
@@ -30,13 +34,22 @@ const j = () => JSON.parse(fs.readFileSync(jp, 'utf8') || '{}');
 const save = o => fs.writeFileSync(jp, JSON.stringify(o, null, 2));
 const g = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 
-const mode = task.resume ? 'resume' : (/crash/.test(task.text || '') ? 'crash' : /gate/.test(task.text || '') ? 'gate' : 'pr');
+let modes = {};
+try { modes = JSON.parse(fs.readFileSync(path.join(process.env.CONVEYOR2_HOME, 'fake-modes.json'), 'utf8')); } catch { }
+const t = task.text || '';
+const mode = task.resume ? 'resume' : modes[task.key] || (/crash/.test(t) ? 'crash' : /halfway/.test(t) ? 'halfway' : /limit/.test(t) ? 'limit' : /gate/.test(t) ? 'gate' : 'pr');
+const J = (...a) => execFileSync(process.execPath, [path.join(ENGINE, 'skills', 'run', 'lib', 'journal.js'), ...a], { encoding: 'utf8' });
 const claim = JSON.parse(execFileSync(process.execPath, [path.join(ENGINE, 'lib', 'slots.js'), 'claim', '--repo', cfg.project.repo,
   '--task', task.key, '--branch', task.branch, '--run-dir', runDir], { encoding: 'utf8' }));
 // slots.js claim --run-dir records the workspace itself; fail loudly if it did not.
 const ws = j().workspace || {};
 if (ws.path !== claim.path || ws.branch !== task.branch || j().stage !== 'CLAIMED') { console.error('claim did not record the workspace'); process.exit(3); }
 save({ ...j(), guardrails_verified: 'fake' });
+fs.writeFileSync(path.join(runDir, 'ticket.txt'), `${task.key}\n${process.env.FAKE_TICKET_TEXT || t || 'the ticket'}\n`);
+J('ticket', path.join(runDir, 'ticket.txt'));
+if (mode === 'resume') fs.writeFileSync(path.join(runDir, 'fake-resume.json'), J('resume'));
+const resumed = mode === 'resume' ? JSON.parse(fs.readFileSync(path.join(runDir, 'fake-resume.json'), 'utf8')) : null;
+const done = st => resumed && resumed.kept.includes(st);
 
 // Every run plans; a scheduled one records an open question as a decision instead of
 // asking, and its PR body gets the Impact and Decisions made sections (pr-sections.js).
@@ -48,22 +61,34 @@ const PLAN = {
   decisions: [{ question: 'Are the existing admin pages still wanted?', decision: 'Kept them unchanged', why: 'the narrower reading; the ticket does not ask to remove them', by: 'planner' }],
   abstain: null,
 };
-if (task.scheduled || mode === 'resume') {
+if (!done('CLASSIFY')) { save({ ...j(), classify: { shape: 'has_ac' } }); J('checkpoint', 'CLASSIFY', '{"shape":"has_ac"}'); }
+if ((task.scheduled || mode !== 'pr') && !done('PLAN')) {
   const planFile = path.join(runDir, 'plan.json');
   fs.writeFileSync(planFile, JSON.stringify(PLAN, null, 2));
   save({ ...j(), plan: PLAN });
   const body = execFileSync(process.execPath, [path.join(ENGINE, 'skills', 'run', 'lib', 'pr-sections.js'), '--plan', planFile, '--decisions', path.join(runDir, 'decisions.json')], { encoding: 'utf8' });
   fs.writeFileSync(path.join(runDir, 'pr-body.md'), `## What changed\n\n${task.text || task.key}\n\n${body}`);
+  J('checkpoint', 'PLAN', '{"aligned":true}');
 }
 
 if (mode === 'gate') {
   save({ ...j(), stage: 'PLAN_GATE', outcome: { status: 'waiting_plan_approval', summary: 'plan posted', pr_url: null } });
   process.exit(0);
 }
-fs.writeFileSync(path.join(claim.path, `${task.key}.txt`), `${task.text || task.key}\n`);
-g(['add', '-A'], claim.path);
-g(['-c', 'user.email=c@c', '-c', 'user.name=conveyor', 'commit', '-qm', `${task.key}: change`], claim.path);
+const commit = msg => { g(['add', '-A'], claim.path); if (g(['status', '--porcelain'], claim.path)) g(['-c', 'user.email=c@c', '-c', 'user.name=conveyor', 'commit', '-qm', msg], claim.path); };
+if (!done('IMPLEMENT')) fs.writeFileSync(path.join(claim.path, `${task.key}.txt`), `${task.text || task.key}\n`);
+if (mode === 'halfway') process.exit(1);   // work left uncommitted, no outcome
+commit(mode === 'resume' || mode === 'limit' ? `conveyor: ${task.key} implement` : `${task.key}: change`);
 if (mode === 'crash') process.exit(1);
+if (mode === 'limit') {
+  J('checkpoint', 'IMPLEMENT');
+  const text = process.env.FAKE_LIMIT_TEXT || "You've hit your 5-hour limit · resets 9:50pm (Asia/Kuala_Lumpur)";
+  emit({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+  emit({ type: 'result', subtype: 'success', is_error: true, result: text });
+  process.exit(1);
+}
+for (const st of ['IMPLEMENT', 'TESTS', 'GOALS', 'REVIEW', 'SUITE']) if (!done(st)) J('checkpoint', st);
 g(['push', '-q', '-u', cfg.scm.remote, task.branch], claim.path);
+J('checkpoint', 'SHIP', JSON.stringify({ pr_url: `https://example.test/pr/${task.key}` }));
 save({ ...j(), outcome: { status: 'pr_opened', summary: 'did the thing', pr_url: `https://example.test/pr/${task.key}` } });
 process.exit(0);

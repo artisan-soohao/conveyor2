@@ -87,7 +87,8 @@ The full set of options, with defaults, is in
 | Say | Tool | What happens |
 |---|---|---|
 | "start KB-123" / "conveyor: add CSV export to orders" | `conveyor_start` | returns at once; the run carries on in the background, even if you close Claude |
-| "conveyor status" | `conveyor_status` | stage, outcome, PR link, slot, recent log |
+| "conveyor status" | `conveyor_status` | stage, outcome, PR link, slot, recent log, and for a resumed run where it came from |
+| "resume <run>" | `conveyor_resume` | continue a stopped run from its last completed stage (`conveyor_start` on the ticket does the same by default) |
 | "approve the plan for <run>" | `conveyor_approve_plan` | only for runs you start yourself in projects with `stages.plan.approval: gated`; scheduled runs never wait |
 
 When a run ends you get a desktop notification (click it to open the PR) and,
@@ -100,6 +101,31 @@ for Jira tasks, a comment on the ticket. Outcomes:
   code; no PR, the reason is in the notification and `conveyor_status`.
 
 To stop runs in a project, create `.conveyor/STOP` in it.
+
+### Stopped runs continue where they stopped
+
+A run that stops part-way (the usage limit, Claude or the app closed, Claude
+exiting without an outcome, or `env_failed` after it claimed its slot) is not
+started over. Each stage records a checkpoint when it completes (`CLASSIFY PLAN
+IMPLEMENT TESTS GOALS REVIEW SUITE SHIP`), and a resumed run copies the finished
+stages' results (plan, decisions, goal ledger, review rounds) and starts at the
+first stage left. A stage is redone only if its inputs changed: the branch HEAD
+moved by someone other than Conveyor, the ticket's summary/description was
+edited, or the project config changed (a plan you approved is kept unless the
+ticket changed). Uncommitted work the stopped run left in its slot is its own:
+the next claim commits it as `conveyor: <KEY> checkpoint` and carries on from it.
+
+- `conveyor_start KB-123` resumes the ticket's last run if it stopped part-way;
+  pass `fresh: true` to start over. `conveyor_resume <run>` resumes a named run
+  (also one that ended `blocked` after claiming its slot).
+- Stopped by a usage limit ("You've hit your … limit · resets 9:50pm"), the run
+  is recorded `interrupted` with `retry_after` (the reset + 2 minutes; an hour
+  if the time can't be read) and resumes by itself after that while Conveyor's
+  MCP server is up.
+- An interrupted scheduled run resumes at the scheduler's next poll (its ticket
+  is labelled `conveyor-running`, so the Jira search would never return it).
+- Automatic resumes stop after 6 in a row; `conveyor_status` shows
+  `resumed: from <run> at <stage>` and, on the old run, `continued: as run <id>`.
 
 ## Slots
 
@@ -139,8 +165,9 @@ engine/    the bundled Claude Code plugin (conveyor2): run skill, agents,
 npm test
 ```
 
-Guardrails, slots, plugin manifest, the MCP end to end (with a fake `claude`),
-and the review engine.
+Guardrails, slots, plugin manifest, PR sections, resume (checkpoints, skip vs
+redo, slot adoption, usage-limit times), the MCP end to end (with a fake
+`claude`), and the review engine.
 
 Design decisions and open questions: [DECISIONS.md](DECISIONS.md).
 

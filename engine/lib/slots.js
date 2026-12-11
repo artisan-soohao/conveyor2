@@ -14,6 +14,11 @@
  * workspace.provider: script hands all of this to a project's own pool
  * script instead (claim must print the slot path as its last line).
  *
+ * Claiming a slot this task already holds (an interrupted run being resumed or
+ * retried) adopts what it left behind: uncommitted work is committed on the
+ * task's branch as a "conveyor: <KEY> checkpoint" commit, and a local branch
+ * with unpushed commits is kept rather than reset to the remote.
+ *
  * With --run-dir, claim also records { slot, path, branch } as the run journal's
  * workspace and sets its stage to CLAIMED.
  *
@@ -62,6 +67,8 @@ function claimBuiltin(cfg, { task, branch, runDir }) {
     const st = loadState(root);
     // Resume: the same task keeps the same slot.
     let name = Object.keys(st.slots).find(k => st.slots[k].status === 'claimed' && st.slots[k].task === task);
+    const sameTask = !!name;
+    const prevRunDir = name ? st.slots[name].run_dir || null : null;
     if (!name) name = Object.keys(st.slots).sort().find(k => st.slots[k].status === 'free');
     if (!name) {
       const used = Object.keys(st.slots).length;
@@ -77,7 +84,7 @@ function claimBuiltin(cfg, { task, branch, runDir }) {
     st.slots[name] = { ...st.slots[name], status: 'claimed', task, branch, run_dir: runDir || null,
       claimed_at: new Date().toISOString() };
     writeJson(stateFile(root), st);
-    return { name, entry: st.slots[name] };
+    return { name, entry: st.slots[name], sameTask, prevRunDir };
   });
 
   const slotPath = path.join(root, picked.name);
@@ -104,10 +111,18 @@ function claimBuiltin(cfg, { task, branch, runDir }) {
       setEnvValues(path.join(slotPath, s.env.file), values);
     }
 
+    // Work this same task left uncommitted (an interrupted run) is its own, not
+    // someone else's: keep it as a checkpoint commit before touching the branch.
+    const adopted = !created && picked.sameTask ? adoptWork(cfg, slotPath, { task, branch, prevRunDir: picked.prevRunDir }) : null;
+
     // The task's branch: continue it if it exists (a resumed or retried task), else start from base.
+    // A local branch with commits the remote lacks (unpushed work of an earlier run of this task) is kept as it is.
+    const ownLocal = (picked.sameTask || (picked.entry.branch === branch && picked.entry.resumable)) && hasRef(slotPath, `refs/heads/${branch}`);
+    const remoteHas = hasRef(slotPath, `refs/remotes/${remote}/${branch}`);
+    const localAhead = ownLocal && remoteHas && parseInt(git(['rev-list', '--count', `${remoteRef(cfg, branch)}..refs/heads/${branch}`], slotPath, { allowFail: true }) || '0', 10) > 0;
     git(['checkout', '--quiet', '--detach'], slotPath, { allowFail: true });
-    if (hasRef(slotPath, `refs/remotes/${remote}/${branch}`)) git(['checkout', '--quiet', '-B', branch, remoteRef(cfg, branch)], slotPath);
-    else if (picked.entry.branch === branch && hasRef(slotPath, `refs/heads/${branch}`) && picked.entry.resumable) git(['checkout', '--quiet', branch], slotPath);
+    if (remoteHas && !localAhead) git(['checkout', '--quiet', '-B', branch, remoteRef(cfg, branch)], slotPath);
+    else if (ownLocal) git(['checkout', '--quiet', branch], slotPath);
     else git(['checkout', '--quiet', '-B', branch, remoteRef(cfg, cfg.scm.base)], slotPath);
 
     // Dependencies: install on creation, and again whenever a lockfile changed.
@@ -129,7 +144,7 @@ function claimBuiltin(cfg, { task, branch, runDir }) {
       st.slots[picked.name] = { ...st.slots[picked.name], setup_ok: true, lock_hash: lockHash, resumable: true };
       writeJson(stateFile(root), st);
     });
-    return { ok: true, slot: picked.name, path: slotPath, branch, created, setup_ran: setupRan };
+    return { ok: true, slot: picked.name, path: slotPath, branch, created, setup_ran: setupRan, adopted_work: adopted };
   } catch (e) {
     // Leave nothing half-claimed: free it, and force setup to run again next time.
     withLock(root, () => {
@@ -139,6 +154,29 @@ function claimBuiltin(cfg, { task, branch, runDir }) {
     });
     throw e;
   }
+}
+
+/*
+ * Commit what an earlier run of the same task left uncommitted in the slot, so
+ * the resumed run starts from it instead of calling it foreign work. Only on the
+ * task's own branch; otherwise it is left as it is and reported.
+ */
+function adoptWork(cfg, slotPath, { task, branch, prevRunDir }) {
+  const dirty = git(['status', '--porcelain'], slotPath, { allowFail: true });
+  if (!dirty) return null;
+  const files = dirty.split('\n').filter(Boolean).length;
+  const from = prevRunDir ? path.basename(prevRunDir) : null;
+  const on = git(['rev-parse', '--abbrev-ref', 'HEAD'], slotPath, { allowFail: true });
+  if (on !== branch) return { files, committed: false, from_run: from, reason: `the slot is on ${on || 'no branch'}, not ${branch}; left uncommitted` };
+  const raw = cfg.git && cfg.git.identity;
+  const m = typeof raw === 'string' ? /^\s*(.*?)\s*<([^>]+)>\s*$/.exec(raw) : null;
+  const id = m ? { name: m[1], email: m[2] } : (raw && typeof raw === 'object' ? raw : {});
+  const who = [];
+  if (!git(['config', 'user.name'], slotPath, { allowFail: true }) || id.name) who.push('-c', `user.name=${id.name || 'Conveyor'}`);
+  if (!git(['config', 'user.email'], slotPath, { allowFail: true }) || id.email) who.push('-c', `user.email=${id.email || 'conveyor@localhost'}`);
+  git(['add', '-A'], slotPath);
+  git([...who, 'commit', '--quiet', '--no-verify', '-m', `conveyor: ${task} checkpoint (uncommitted work kept from ${from ? `run ${from}` : 'an earlier run'})`], slotPath);
+  return { files, committed: true, commit: git(['rev-parse', 'HEAD'], slotPath), from_run: from };
 }
 
 function releaseBuiltin(cfg, slotName) {
@@ -195,6 +233,7 @@ function claim(cfg, opts) {
     const j = readJson(jp, {}) || {};
     j.workspace = { slot: r.slot, path: r.path, branch: r.branch };
     j.stage = 'CLAIMED';
+    if (r.adopted_work) j.adopted_work = r.adopted_work;
     writeJson(jp, j);
     r.journal = 'workspace recorded';
   }
