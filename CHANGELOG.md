@@ -1,0 +1,81 @@
+# Changelog
+
+## 2.1.0 (2026-12-12): efficiency round
+
+Runs are cheaper and faster, and anything that doesn't need a model no longer uses one.
+To get it: reinstall, then restart the Claude app.
+New config keys: `scheduler.mcp_server`, `run.mcp_servers`, `run.plugins`, `agents.models`,
+`stages.implement.batch_files`, `stages.plan.approval_ttl_hours`.
+
+### Scheduler polls used model tokens
+- **Was:** every poll started `claude -p`, which searched Jira through a model and loaded every MCP server.
+- **Now:** with `scheduler.mcp_server` set, a poll starts that one Jira MCP server and calls it directly.
+  No model, no tokens, about 3 s per poll. It falls back to `claude -p --model haiku` with only that
+  server loaded. An expired Jira login fails at once and notifies you. (c877e3f)
+
+### Every run loaded everything
+- **Was:** each run loaded all MCP servers, claude.ai connectors, plugins and auto-memory, and paid for
+  them on every turn.
+- **Now:** `run.mcp_servers` sets the only servers a run loads, and only the plugins it needs stay on
+  (plus `run.plugins`). Auto-memory is off. The first turn went from 70,387 to 53,157 tokens: MCP
+  servers 42 → 3, plugins 30 → 9, skills 96 → 55, agents 30 → 14. (a866461)
+
+### Jira ticket read and claim went through the model
+- **Was:** the run read the ticket's raw JSON with its Jira tool and set labels and transitions itself.
+- **Now:** before Claude starts, the launcher reads the ticket through the Jira MCP server and writes it
+  as plain text (`ticket.txt`). It also sets the `conveyor-*` labels and the claimed / MR-open
+  transitions. This saves about 8–17k tokens per run. If that read fails, the run does it as before.
+  (9bed0e8, 6485b82)
+
+### Classify and plan were paid for on every start
+- **Was:** each start ran a classify agent and planned again, even for the same ticket text.
+- **Now:** fixed rules classify the ticket, and haiku runs only when the rules can't decide. A new start
+  or a resume of a ticket reuses its classification and plan unless the ticket text changed.
+  `plan.json` is the only plan. (bc30e94, bd85418)
+
+### One model for every agent
+- **Now:** `agents.models` sets each agent's model per project: haiku, sonnet, opus or fable. Defaults:
+  classify haiku, planner opus, plan_reviewer sonnet, reviewer opus, implementer and test_author
+  sonnet. (bc30e94)
+
+### Large tickets overflowed the implementer's context
+- **Was:** one implementer read every file in the touch-set. On KB-418 that agent held 34 files for 60
+  turns: 200k context and $2.33 of a $3.28 run.
+- **Now:** a touch-set over `stages.implement.batch_files` files (default 8) is implemented in groups,
+  with a fresh agent and a commit per group. A resume continues at the next group. Agent prompts
+  now tell agents to read narrowly. Test-suite output goes to a file, and only the exit code and tail
+  are shown. (15da303)
+
+### Stopped runs started over
+- **Was:** a run stopped by a usage limit, an app close or a crash began again from the start.
+- **Now:** each stage records a checkpoint, and a run resumes at the first stage not yet done. A run
+  stopped by a usage limit resumes by itself after the reset. New: `conveyor_resume`, and
+  `conveyor_start` with `fresh: true` to start over. (2000666)
+
+### Runs whose launcher died showed as running forever
+- **Now:** status, the scheduler and the panel check the launcher's process and heartbeat. A run whose
+  launcher is gone is recorded `interrupted` (`launcher_died`), so it can be resumed. (50dff4d)
+
+### STOP file was only advisory
+- **Was:** the model could ignore `.conveyor/STOP` and push anyway.
+- **Now:** code enforces it. A run can't enter its next stage, push, change an MR, write to Jira or
+  start an agent. The launcher ends the run within 60 s, keeping its slot. Start and resume refuse
+  while the file exists. (4dbbdb8)
+
+### Runs ended before their subagents finished
+- **Now:** the run waits for background agents, up to its hard timeout, and dispatches agents in the
+  foreground. (83765d7)
+
+### Scheduled runs waited for a human
+- **Now:** a scheduled run never stops at a plan gate. Open questions are settled the safer way and
+  listed in the MR under **Decisions made**, with an **Impact** section. (3fb3473)
+
+### Scheduler opened console windows and failed silently
+- **Was:** on Windows, each poll's MCP servers opened console windows, and failed polls left no trace.
+- **Now:** polls run under a hidden console. Errors are kept, shown in `conveyor_status` and
+  `conveyor_poll`, and notified after two failures in a row. A plan left waiting frees its slot after
+  `stages.plan.approval_ttl_hours` (default 24). (99985fe)
+
+### README cut to what a user needs
+- Prerequisites, install, the config guide and when changes take effect, the tools, and STOP.
+  (66e8f26)

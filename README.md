@@ -6,7 +6,7 @@ writes tests and gets a proof-checked review, all in a background run in its own
 Start runs yourself, or let its scheduler pick up labelled tickets. You review and merge;
 Conveyor never merges.
 
-Why it works the way it does: [DECISIONS.md](DECISIONS.md).
+Why it works the way it does: [DECISIONS.md](DECISIONS.md). What changed: [CHANGELOG.md](CHANGELOG.md).
 
 ## Prerequisites
 

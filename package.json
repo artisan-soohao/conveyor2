@@ -1,12 +1,12 @@
 {
   "name": "@artisan/conveyor2-mcp",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Name a task, get a pull request. An MCP server that runs plan, implement, test and proof-checked review in the background and opens the PR.",
   "private": true,
   "license": "UNLICENSED",
   "bin": { "conveyor2-mcp": "mcp/cli.js" },
   "main": "mcp/server.js",
-  "files": ["mcp/", "engine/", "panel/", ".claude-plugin/", "README.md"],
+  "files": ["mcp/", "engine/", "panel/", ".claude-plugin/", "README.md", "CHANGELOG.md"],
   "engines": { "node": ">=18" },
   "scripts": {
     "test": "node engine/tests/guardrails/run.js && node engine/tests/slots.test.js && node engine/tests/manifest.js && node engine/tests/pr-sections.test.js && node engine/tests/resume.test.js && node engine/tests/classify.test.js && node engine/tests/stop.test.js && node engine/tests/batches.test.js && node mcp/test/stream-log.test.js && node mcp/test/mcp.test.js && bash engine/review/test/run.sh"
