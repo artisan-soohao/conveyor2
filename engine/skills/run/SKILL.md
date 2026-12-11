@@ -51,6 +51,10 @@ current labels first and changing only these (never drop other labels):
   otherwise `conveyor-needs-help` (including `needs_detail`, `plan_rejected`, `blocked`, `env_failed`).
   A human re-queues a ticket by putting the scheduler label back and removing these.
 
+**When the launcher handles Jira** (`$CONVEYOR2_RUN_DIR/tracker.json` has `"direct": true`), it
+already did the first edit if `picked_up` is `true` (do it yourself only when it is `false`),
+and it does the end labels itself after you record the outcome: skip them.
+
 ## Decide, don't ask
 
 Nobody answers questions during a run, and a scheduled run exists precisely so
@@ -176,7 +180,7 @@ First: `node "$E/skills/run/lib/journal.js" set stage TASK` (conveyor_status sho
 
 - **`key` with `tracker.provider: jira`**: if `$CONVEYOR2_RUN_DIR/ticket.txt`
   already exists, the launcher read the ticket for this run (fresh, with no
-  model): Read that file and work from it. Do not call `tracker.get` and do not
+  model; `tracker.json` says so): Read that file and work from it. Do not call `tracker.get` and do not
   rewrite the file; go straight to the fingerprint below. Otherwise read the
   ticket with the `jira-adapter` skill's `tracker.get` binding (summary,
   description, labels, links, parent, story points). If no Jira tool resolves,
@@ -234,8 +238,15 @@ they are set you cannot write a file or push anything.
   with the error's last lines. Exit.
 
 From here on, `cd "$SLOT"` (the claimed path) for all work. For Jira, transition
-to `tracker.states.claimed` if set, reading available transitions first and
-matching by name; a missing transition is noted in the report, not forced.
+to `tracker.states.claimed` if set. When `tracker.json` has `"direct": true`, run
+
+```bash
+node "$E/../mcp/ticket-direct.js" "$CONVEYOR2_RUN_DIR" claimed
+```
+
+It prints one line; with `"ok": true` the transition is done (or noted as missing). Otherwise,
+or with `"ok": false`, do it with the Jira tools: read the available transitions first and
+match by name. A missing transition is noted in the report, not forced.
 
 
 ## 5. Plan
@@ -415,7 +426,8 @@ First: `node "$E/skills/run/lib/journal.js" set stage SHIP` (conveyor_status sho
 5. Never merge, never mark a draft ready, never enable auto-merge.
 6. For Jira (`notify.tracker_comment`), comment on the ticket: PR link,
    one-paragraph summary, the ledger outcome, and the decisions made (one line each); transition to
-   `tracker.states.pr_open` if set.
+   `tracker.states.pr_open` if set (not when `tracker.json` has `"direct": true`: the launcher
+   does it after the outcome is recorded).
 7. `journal.js checkpoint SHIP '{"pr_url":"<url>"}'`, then record the outcome
    (`pr_opened`, or `needs_help` from step 10) with the PR URL. Exit. The launcher frees the slot and notifies.
 

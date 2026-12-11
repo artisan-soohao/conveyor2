@@ -41,7 +41,7 @@ fs.writeFileSync(path.join(CLAUDE_DIR, 'plugins', 'installed_plugins.json'), JSO
 fs.writeFileSync(path.join(CLAUDE_DIR, 'settings.json'), JSON.stringify({ enabledPlugins: { 'understand@ua': true }, hooks: {} }));
 const FAKE_JIRA = path.join(__dirname, 'fake-mcp-jira.js');
 fs.writeFileSync(path.join(CLAUDE_DIR, '.claude.json'), JSON.stringify({ mcpServers: { 'jira-x': { type: 'stdio', command: 'node', args: ['jira.js'], env: { TOKEN: 'secret' } }, slack: { type: 'http', url: 'https://x' },
-  'jira-fake': { type: 'stdio', command: process.execPath, args: [FAKE_JIRA], env: { FAKE_MCP_MODE: 'ok' } },
+  'jira-fake': { type: 'stdio', command: process.execPath, args: [FAKE_JIRA], env: { FAKE_MCP_MODE: 'ok', FAKE_MCP_OUT: path.join(tmp, 'jira-calls.jsonl') } },
   'jira-broken': { type: 'stdio', command: process.execPath, args: [FAKE_JIRA], env: { FAKE_MCP_MODE: 'error' } } } }));
 
 class Client {
@@ -201,7 +201,9 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
   {
     const cfgPath = path.join(repo, '.conveyor', 'config.yml');
     const before = fs.readFileSync(cfgPath, 'utf8');
-    const jiraCfg = server => before.replace(/tracker:\n  provider: none[^\n]*/, `tracker:\n  provider: jira\n  site: kotabuku.atlassian.net\n  mcp_server: ${server}`);
+    const jiraCfg = server => before.replace(/tracker:\n  provider: none[^\n]*/, `tracker:\n  provider: jira\n  site: kotabuku.atlassian.net\n  mcp_server: ${server}\n  states:\n    claimed: In Progress\n    pr_open: In Review`);
+    const CALLS = path.join(tmp, 'jira-calls.jsonl');
+    const calls = () => (fs.existsSync(CALLS) ? fs.readFileSync(CALLS, 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(x => x.call) : []);
     fs.writeFileSync(cfgPath, jiraCfg('jira-fake'));
     r = await c.call('conveyor_start', { task: 'KB-177' });
     const idT = runId(r.text);
@@ -214,6 +216,22 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     check(/Pat, 2026-12-01: Use Keep a Changelog\./.test(seen) && !/long plan/.test(seen), 'and people\'s comments (ADF read as text), not Conveyor\'s own', seen);
     check(!/https?:\/\//.test(seen) && !/iconUrl|statusCategory|expand/.test(seen), 'and none of the API\'s URLs, ids and icons', seen);
     check(/ticket read directly from jira-fake into ticket\.txt/.test(fs.readFileSync(path.join(dirT, 'claude.log'), 'utf8')), 'claude.log says the ticket was read directly');
+    const trT = JSON.parse(fs.readFileSync(path.join(dirT, 'tracker.json'), 'utf8'));
+    check(trT.direct === true && trT.read === true && trT.picked_up === null, 'tracker.json tells the run the launcher handles Jira (no labels on a run started by hand)', JSON.stringify(trT));
+    const cT = calls().filter(x => x.arguments && x.arguments.issueIdOrKey === 'KB-177');
+    check(!cT.some(x => x.call === 'editJiraIssue'), 'a run started by hand gets no Conveyor labels', JSON.stringify(cT));
+    check(/"claimed":"moved to In Progress"/.test(fs.readFileSync(path.join(dirT, 'fake-claimed.json'), 'utf8')) && cT.some(x => x.call === 'transitionJiraIssue' && x.arguments.transition.id === '21'),
+      'after the slot claim, ticket-direct.js claimed moves it to tracker.states.claimed (matched by the status it leads to)', JSON.stringify(cT));
+    check(cT.some(x => x.call === 'transitionJiraIssue' && x.arguments.transition.id === '31') && /moved to In Review/.test(runJson(idT).tracker_note || ''),
+      'on pr_opened the launcher moves it to tracker.states.pr_open itself and records it', JSON.stringify(runJson(idT).tracker_note));
+
+    Object.assign(process.env, env);
+    const sch = require('../runs').start({ repo, task: 'KB-179', scheduled: { label: 'scheduled' } });
+    const doneS = await waitDone(sch.id);
+    const cS = calls().filter(x => x.arguments && x.arguments.issueIdOrKey === 'KB-179' && x.call === 'editJiraIssue').map(x => x.arguments.fields.labels);
+    check(doneS && doneS.outcome.status === 'pr_opened' && JSON.stringify(cS) === JSON.stringify([['conveyor-running'], ['conveyor-pr-open']]),
+      'a scheduled run is labelled conveyor-running before claude starts and conveyor-pr-open after, by the launcher', JSON.stringify(cS));
+    check(/labelled conveyor-running/.test(fs.readFileSync(path.join(path.dirname(dirT), sch.id, 'claude.log'), 'utf8')), 'claude.log says so');
 
     fs.writeFileSync(cfgPath, jiraCfg('jira-broken'));
     r = await c.call('conveyor_start', { task: 'KB-178' });
@@ -223,6 +241,8 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     const dirB = path.join(HOME, 'runs', fs.readdirSync(path.join(HOME, 'runs'))[0], idB);
     check(JSON.parse(fs.readFileSync(path.join(dirB, 'fake-ticket-before.json'), 'utf8')).text === null && doneB && doneB.outcome.status === 'pr_opened',
       'when the direct read fails there is no ticket.txt and the run reads the ticket itself', JSON.stringify(doneB && doneB.outcome));
+    check(JSON.parse(fs.readFileSync(path.join(dirB, 'tracker.json'), 'utf8')).direct === false && !runJson(idB).tracker_note && !fs.existsSync(path.join(dirB, 'fake-claimed.json')),
+      'and tracker.json leaves every Jira step to the run (no direct claim or end)');
     check(/ticket not read directly \(getJiraIssue error: Jira is down/.test(fs.readFileSync(path.join(dirB, 'claude.log'), 'utf8')), 'and claude.log says why');
     const jd = require('../jira-direct');
     const adf = { type: 'doc', content: [{ type: 'heading', content: [{ type: 'text', text: 'Outcome' }] }, { type: 'bulletList', content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'one' }] }] }] }] };

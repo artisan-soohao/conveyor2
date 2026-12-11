@@ -199,6 +199,57 @@ function getIssue({ def, cwd, key, site, log = () => { }, timeoutMs = TIMEOUT_MS
   }, timeoutMs);
 }
 
+/* Several Jira calls on one started server. fn(api) gets api.call(toolSuffix, args): it finds the tool
+ * whose name ends in toolSuffix, adds the cloudId, and returns the answer's JSON (throws on a tool error).
+ * Returns fn's result, or { error, auth? } when the server, the login or a call fails. */
+function session({ def, cwd, site, log = () => { }, timeoutMs = TIMEOUT_MS }, fn) {
+  return withServer(def, cwd, log, async (rpc, tools) => {
+    const api = {
+      async call(suffix, args) {
+        const tool = tools.find(t => t.name.endsWith(suffix));
+        if (!tool) throw new Error(`the MCP server has no ${suffix} tool`);
+        const a = { ...args };
+        const cid = await cloudIdFor(rpc, tools, tool, site);
+        if (cid.error) throw new Error(cid.error);
+        if (cid.cloudId) a.cloudId = cid.cloudId;
+        log(`[direct] ${tool.name} ${JSON.stringify(a).slice(0, 300)}`);
+        const result = await rpc('tools/call', { name: tool.name, arguments: a });
+        const text = textOf(result);
+        if (result && result.isError) throw Object.assign(new Error(`${suffix} error: ${text.slice(0, 300) || 'no details'}`), { auth: AUTH_RE.test(text) });
+        if (result && result.structuredContent) return result.structuredContent;
+        try { return JSON.parse(text); } catch { return { text }; }
+      },
+    };
+    try { return await fn(api); } catch (e) { return { error: e.message, auth: !!e.auth }; }
+  }, timeoutMs);
+}
+const issueOf = d => d && (d.fields ? d : (issuesOf(d) || [])[0]);
+
+/* Labels: add and remove some, keep every other label. Returns { labels, changed }. */
+async function editLabels(api, key, { add = [], remove = [] }) {
+  const cur = issueOf(await api.call('getJiraIssue', { issueIdOrKey: key, fields: ['labels'] }));
+  if (!cur || !cur.fields) throw new Error(`could not read the labels of ${key}`);
+  const before = (cur.fields.labels || []).map(String);
+  const labels = Array.from(new Set([...before.filter(l => !remove.includes(l)), ...add]));
+  const changed = labels.length !== before.length || labels.some(l => !before.includes(l));
+  if (changed) await api.call('editJiraIssue', { issueIdOrKey: key, fields: { labels } });
+  return { labels, changed };
+}
+
+/* Move the issue through the transition named `name` (matched, case ignored, by the transition's
+ * name or the status it leads to). Returns { done } , { already } (no such transition but the issue is
+ * already there) or { missing, available }. */
+async function transitionTo(api, key, name) {
+  const want = String(name).trim().toLowerCase();
+  const tr = await api.call('getTransitionsForJiraIssue', { issueIdOrKey: key });
+  const list = (tr && (tr.transitions || (Array.isArray(tr) ? tr : null))) || [];
+  const hit = list.find(t => String(t.name || '').toLowerCase() === want) || list.find(t => String((t.to && t.to.name) || '').toLowerCase() === want);
+  if (hit) { await api.call('transitionJiraIssue', { issueIdOrKey: key, transition: { id: String(hit.id) } }); return { done: hit.name }; }
+  const cur = issueOf(await api.call('getJiraIssue', { issueIdOrKey: key, fields: ['status'] }));
+  if (cur && cur.fields && String((cur.fields.status && cur.fields.status.name) || '').toLowerCase() === want) return { already: true };
+  return { missing: true, available: list.map(t => t.name) };
+}
+
 /* An ADF document (description or comment not in markdown) as plain text. */
 function adfText(n) {
   if (n == null) return '';
@@ -242,4 +293,4 @@ function renderTicket(issue, { maxComments = 10, maxCommentChars = 2000 } = {}) 
   return out.join('\n') + '\n';
 }
 
-module.exports = { search, getIssue, renderTicket, adfText, parseSearchResult, issuesOf, AUTH_RE, TIMEOUT_MS };
+module.exports = { TICKET_FIELDS, search, getIssue, session, editLabels, transitionTo, renderTicket, adfText, parseSearchResult, issuesOf, AUTH_RE, TIMEOUT_MS };

@@ -62,7 +62,7 @@ function configHash(cfg) {
 }
 
 /* Letters and digits only, lower case: the same ticket rendered twice gives the same print. */
-/* A ticket.txt the launcher wrote (ticket-prefetch.js) also carries status, labels, links and
+/* A ticket.txt the launcher wrote (ticket-direct.js) also carries status, labels, links and
  * comments, which a run changes itself (claim, label, plan comment): only its first line (key and
  * summary) and its Description section are the ticket's content. */
 function ticketContent(text) {

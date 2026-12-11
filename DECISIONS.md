@@ -399,6 +399,23 @@ the Description section of such a file, so a resume does not mistake its own lab
 edited ticket. A run checkpointed before this change, with a ticket.txt the model wrote, gets a new
 print once and redoes its stages from CLASSIFY.
 
-Seen while measuring, not done here: `editJiraIssue`, `getTransitionsForJiraIssue` and
-`transitionJiraIssue` each answered with 6-8k chars (the whole issue again) when a run claimed its
-ticket; about 20k chars carried on every later turn, a bigger saving than the ticket read.
+### Then the claim too (same day)
+
+`editJiraIssue`, `getTransitionsForJiraIssue` and `transitionJiraIssue` each answered with 6-8k
+chars (the whole issue again). In run kb-418-...-7a2a they were carried for 13, 7 and 6 later main
+calls: ~181k chars (~50k tokens), plus three main calls of their own at ~80k cached input each.
+The same ticket-direct.js (it replaces ticket-prefetch.js) now does them with no model:
+
+- `start` (launcher, before Claude): ticket.txt, and for a scheduled run the label swap to
+  `conveyor-running`, in one server session.
+- `claimed` (run skill, one Bash line after its slot claim): the transition to
+  `tracker.states.claimed`, matched by transition name or the status it leads to (on KB, "In
+  Progress" -> id 21, the one the model picked; checked read-only against the real site).
+- `end` (launcher, before the run reads as finished): `conveyor-pr-open` / `conveyor-needs-help`
+  for a scheduled run, and the transition to `tracker.states.pr_open` on pr_opened. run.json gets
+  `tracker_note`.
+
+tracker.json in the run dir says what was done (`direct`, `read`, `picked_up`, `claimed`, `end`);
+the skill does by hand only what is not marked done. When `start` fails, `direct` is false and the
+run does every Jira step itself, as before. Comments (plan, PR link, needs-detail) stay with the
+model: their text is the model's work.

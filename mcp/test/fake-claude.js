@@ -52,6 +52,8 @@ const claim = JSON.parse(execFileSync(process.execPath, [path.join(ENGINE, 'lib'
 const ws = j().workspace || {};
 if (ws.path !== claim.path || ws.branch !== task.branch || j().stage !== 'CLAIMED') { console.error('claim did not record the workspace'); process.exit(3); }
 save({ ...j(), guardrails_verified: 'fake' });
+// As the run skill does after its slot claim: with the launcher handling Jira, the claimed transition goes through ticket-direct.js.
+try { if (JSON.parse(fs.readFileSync(path.join(runDir, 'tracker.json'), 'utf8')).direct) fs.writeFileSync(path.join(runDir, 'fake-claimed.json'), execFileSync(process.execPath, [path.join(ENGINE, '..', 'mcp', 'ticket-direct.js'), runDir, 'claimed'], { encoding: 'utf8' })); } catch { }
 fs.writeFileSync(path.join(runDir, 'ticket.txt'), `${task.key}\n${process.env.FAKE_TICKET_TEXT || t || 'the ticket'}\n`);
 J('ticket', path.join(runDir, 'ticket.txt'));
 if (mode === 'resume') fs.writeFileSync(path.join(runDir, 'fake-resume.json'), J('resume'));

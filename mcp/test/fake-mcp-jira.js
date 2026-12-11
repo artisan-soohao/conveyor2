@@ -19,7 +19,9 @@ const cloudDesc = mode === 'cloudid' ? 'Cloud ID (UUID)' : 'Cloud ID (UUID or si
 const tools = [
   { name: 'getAccessibleAtlassianResources', inputSchema: { type: 'object', properties: {} } },
   { name: 'searchJiraIssuesUsingJql', inputSchema: { type: 'object', properties: { cloudId: { type: 'string', description: cloudDesc }, jql: { type: 'string' }, fields: { type: 'array' }, maxResults: { type: 'number' } }, required: ['cloudId', 'jql'] } },
-  { name: 'editJiraIssue', inputSchema: { type: 'object', properties: {} } },
+  { name: 'editJiraIssue', inputSchema: { type: 'object', properties: { cloudId: { type: 'string', description: cloudDesc } } } },
+  { name: 'getTransitionsForJiraIssue', inputSchema: { type: 'object', properties: { cloudId: { type: 'string', description: cloudDesc } } } },
+  { name: 'transitionJiraIssue', inputSchema: { type: 'object', properties: { cloudId: { type: 'string', description: cloudDesc } } } },
   { name: 'getJiraIssue', inputSchema: { type: 'object', properties: { cloudId: { type: 'string', description: cloudDesc }, issueIdOrKey: { type: 'string' }, fields: { type: 'array' }, responseContentFormat: { type: 'string' } }, required: ['cloudId', 'issueIdOrKey'] } },
 ];
 const send = m => process.stdout.write(JSON.stringify(m) + '\n');
@@ -39,6 +41,10 @@ process.stdin.on('data', d => {
     else if (m.method === 'tools/call') {
       rec({ call: m.params.name, arguments: m.params.arguments });
       if (m.params.name === 'getAccessibleAtlassianResources') send({ jsonrpc: '2.0', id: m.id, result: text([{ id: 'other-id', url: 'https://other.atlassian.net' }, { id: 'kb-cloud-id', url: 'https://kotabuku.atlassian.net' }]) });
+      else if (m.params.name === 'editJiraIssue' && mode !== 'error') send({ jsonrpc: '2.0', id: m.id, result: text({ issues: { nodes: [{ key: m.params.arguments.issueIdOrKey, fields: { labels: m.params.arguments.fields.labels, padding: 'x'.repeat(6000) } }] } }) });
+      else if (m.params.name === 'getTransitionsForJiraIssue' && mode !== 'error') send({ jsonrpc: '2.0', id: m.id, result: text({ expand: 'transitions', transitions: [
+        { id: '21', name: 'Start work', to: { name: 'In Progress', self: 'https://x' } }, { id: '31', name: 'In Review', to: { name: 'In Review' } }] }) });
+      else if (m.params.name === 'transitionJiraIssue' && mode !== 'error') send({ jsonrpc: '2.0', id: m.id, result: text({ ok: true, padding: 'x'.repeat(6000) }) });
       else if (m.params.name === 'getJiraIssue' && mode !== 'error') {
         const key = m.params.arguments.issueIdOrKey;
         const url = 'https://api.atlassian.com/ex/jira/x/rest/api/3';
