@@ -1,10 +1,7 @@
 'use strict';
 /*
  * Scheduler: every scheduler.interval_min, while the Conveyor MCP server is up,
- * ask Jira (through a short read-only `claude -p` session that uses the Atlassian
- * connector) for tickets labelled scheduler.label,
- * and start a run for each, up
- * in status scheduler.status (default "To Do"), up to scheduler.max_parallel at once. Scheduled runs never
+ * ask Jira for tickets labelled scheduler.label, in status scheduler.status (default "To Do"), up to scheduler.max_parallel at once. Scheduled runs never
  * stop for plan approval or a human decision: the plan is posted to the ticket as a record, open questions
  * are decided and written into the MR, and the run stops at an opened PR into scm.pr.target. The run itself
  * swaps the label (scheduled -> conveyor-running -> conveyor-pr-open | conveyor-needs-help).
@@ -25,9 +22,14 @@
  * A failed poll is never silent: its error is recorded (cleared by the next
  * good poll), shown by conveyor_status and conveyor_poll, and a desktop
  * notification goes out when FAIL_NOTIFY_AFTER polls in a row fail. The search's
- * own output is kept in ~/.conveyor2/scheduler-search.log.
+ * own output is kept in ~/.conveyor2/scheduler-search.log, with the path it took.
  *
- * Windows: the search's `claude -p` starts every configured MCP server. It gets
+ * The search: with scheduler.mcp_server set, Conveyor starts that MCP server and calls its
+ * searchJiraIssuesUsingJql tool itself (jira-direct.js): no model, no tokens. An expired
+ * login fails the poll at once with a "renew the login" error (notified on the first one).
+ * Any other failure, or no mcp_server, falls back to a short read-only `claude -p --model haiku`.
+ *
+ * Windows: the fallback `claude -p` starts every configured MCP server. It gets
  * a hidden console (hiddenConsole) that those servers share, so a poll opens no
  * terminal windows. scheduler.mcp_server (or tracker.mcp_server; mcp_server in a
  * group) names the one Atlassian server to load (--strict-mcp-config), which
@@ -72,30 +74,54 @@ function mcpServerConfig(name, repo) {
   return (cj.mcpServers && cj.mcpServers[name]) || null;
 }
 
-/* Ask Jira for candidate tickets (key + labels). Read-only by instruction and by tool denylist. */
-function findCandidates(repo, sc, site, mcpServer) {
+/* Ask Jira for candidate tickets (key + labels). With an MCP server named (scheduler.mcp_server),
+ * the scheduler speaks MCP to it directly (jira-direct.js): no claude, no tokens. The `claude -p`
+ * search is the fallback: when no server is named, or the direct call fails for a reason other
+ * than an expired login. Which path ran is written to the search log. */
+async function findCandidates(repo, sc, site, mcpServer, { direct = require('./jira-direct'), timeoutMs } = {}) {
+  const logFile = SEARCH_LOG();
+  try { fs.mkdirSync(home(), { recursive: true }); fs.writeFileSync(logFile, `[scheduler] ${new Date().toISOString()} search in ${repo}${mcpServer ? ` with only MCP server ${mcpServer}` : ''}\n`); } catch { }
+  const log = s => { try { fs.appendFileSync(logFile, s + '\n'); } catch { } };
+  if (!mcpServer) { log('[scheduler] path: claude -p (no scheduler.mcp_server set)'); return findCandidatesClaude(repo, sc, site, null, null); }
+  const def = mcpServerConfig(mcpServer, repo);
+  if (!def) return { error: `MCP server "${mcpServer}" (mcp_server in the scheduler config) is not in ~/.claude.json or ${path.join(repo, '.mcp.json')}` };
+  log('[scheduler] path: direct MCP');
+  let r;
+  try { r = await direct.search({ def, cwd: repo, jql: buildJql(sc), site, KEY_RE: runs.KEY_RE, log, timeoutMs }); } catch (e) { r = { error: `direct search crashed: ${e.message}`, fallback: true }; }
+  if (!r.error) { log(`[scheduler] direct MCP found: ${JSON.stringify(r.keys)}`); return { tickets: r.tickets, keys: r.keys, path: 'direct' }; }
+  if (r.auth) {
+    log(`[scheduler] ${r.error}`);
+    return { error: `the ${mcpServer} login has to be renewed (its OAuth token expired; sign in again: claude, /mcp, ${mcpServer}, Authenticate) (details: ${logFile})`, auth: true, path: 'direct' };
+  }
+  log(`[scheduler] direct MCP failed: ${r.error}\n[scheduler] path: claude -p (fallback)`);
+  const c = await findCandidatesClaude(repo, sc, site, mcpServer, def);
+  return { ...c, path: 'claude-fallback', direct_error: r.error };
+}
+
+/* The `claude -p` search (fallback). Read-only by instruction and by tool denylist. Appends to the search log. */
+function findCandidatesClaude(repo, sc, site, mcpServer, def) {
   return new Promise(resolve => {
     const claude = runs.claudeBin();
     if (!claude) return resolve({ error: 'claude CLI not found' });
-    const extra = [];
+    const extra = ['--model', 'haiku'];
     let mcpFile = null;
     if (mcpServer) {
-      const def = mcpServerConfig(mcpServer, repo);
-      if (!def) return resolve({ error: `MCP server "${mcpServer}" (mcp_server in the scheduler config) is not in ~/.claude.json or ${path.join(repo, '.mcp.json')}` });
       fs.mkdirSync(home(), { recursive: true });
       // It may carry tokens: private to this user, and gone when the search ends.
       mcpFile = path.join(home(), `scheduler-mcp-${process.pid}-${Date.now()}.json`);
       fs.writeFileSync(mcpFile, JSON.stringify({ mcpServers: { [mcpServer]: def } }), { mode: 0o600 });
       extra.push('--strict-mcp-config', '--mcp-config', mcpFile);
     }
+    // With one server loaded there is no wrong Atlassian connector to pick: skip the site check.
     const prompt = `Use the Jira search tool (the tool whose name ends in searchJiraIssuesUsingJql) to run exactly this JQL: ${buildJql(sc)}\n` +
-      (site ? `Several Atlassian connectors may be connected. Use the one whose accessible resources include the site ${site}; check with the tool ending in getAccessibleAtlassianResources before searching.\n` : '') +
+      (site && !mcpServer ? `Several Atlassian connectors may be connected. Use the one whose accessible resources include the site ${site}; check with the tool ending in getAccessibleAtlassianResources before searching.\n` : '') +
+      (site && mcpServer ? `The site is ${site}.\n` : '') +
       'Return at most 20 issues. Reply with ONLY a JSON array with one object per issue: {"key":"KB-1","labels":["a","b"]}, or [] if none. ' +
       'This is read-only: do not edit, comment on or transition anything, and do not use any other tool. If you cannot reach Jira, reply with exactly: ERROR <reason>';
     const { cmd, args, shell } = runs.claudeCommand(claude, [...extra, '--permission-mode', 'bypassPermissions', '--disallowedTools', 'Bash,Edit,Write,NotebookEdit', '-p', prompt]);
     const logFile = SEARCH_LOG();
     let errFd = null;
-    try { fs.mkdirSync(home(), { recursive: true }); errFd = fs.openSync(logFile, 'w'); fs.writeSync(errFd, `[scheduler] ${new Date().toISOString()} search in ${repo}${mcpServer ? ` with only MCP server ${mcpServer}` : ''}\n`); } catch { }
+    try { fs.mkdirSync(home(), { recursive: true }); errFd = fs.openSync(logFile, 'a'); } catch { }
     let out = '', done = false, child = null, timer = null;
     const finish = r => {
       if (done) return;
@@ -203,10 +229,11 @@ function recordResult(stateKey, error, now, label) {
 }
 
 /* A failed poll: record it, and tell the user once it keeps failing (or at once when they asked for the poll). */
-function failed({ stateKey, label, error, now, force, notify = notifyDesktop }) {
+function failed({ stateKey, label, error, now, force, urgent, notify = notifyDesktop }) {
   const streak = recordResult(stateKey, error, now, label);
-  if (force || streak === FAIL_NOTIFY_AFTER) {
-    notify({ title: force ? 'Conveyor: scheduler poll failed' : 'Conveyor: scheduler polls are failing',
+  // urgent (an expired login): it will not fix itself, so say so on the first failure.
+  if (force || streak === FAIL_NOTIFY_AFTER || (urgent && streak === 1)) {
+    notify({ title: urgent ? 'Conveyor: Jira login needs renewing' : force ? 'Conveyor: scheduler poll failed' : 'Conveyor: scheduler polls are failing',
       body: `${label}: ${String(error).slice(0, 200)}${streak > 1 ? ` (${streak} in a row)` : ''}` });
   }
   return { picked: [], skipped: [], error, error_streak: streak };
@@ -235,7 +262,7 @@ async function poll({ stateKey, label, sc, site, mcpServer, cwd, repoPaths, targ
 
   let found;
   try { found = await find(cwd, sc, site, mcpServer); } catch (e) { found = { error: `Jira search crashed: ${(e && e.message) || e}` }; }
-  if (!found || found.error) return failed({ stateKey, label, error: (found && found.error) || 'no answer from the Jira search', now, force, notify });
+  if (!found || found.error) return failed({ stateKey, label, error: (found && found.error) || 'no answer from the Jira search', now, force, urgent: !!(found && found.auth), notify });
   recordResult(stateKey, null, now, label);
 
   const { routed, unrouted } = target(found.tickets || (found.keys || []).map(k => ({ key: k, labels: [] })));
@@ -355,5 +382,5 @@ function describe(r) {
   return out.join('\n');
 }
 
-module.exports = { tick, tickGroup, pollAll, startLoop, buildJql, parseKeys, parseTickets, route, loadGroups, describe, describeHealth, health, age,
+module.exports = { findCandidatesClaude, tick, tickGroup, pollAll, startLoop, buildJql, parseKeys, parseTickets, route, loadGroups, describe, describeHealth, health, age,
   findCandidates, mcpServerConfig, FAIL_NOTIFY_AFTER, DONE_LABELS };

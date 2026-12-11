@@ -104,6 +104,19 @@ terminal windows, and a gated dummy run held KB's slot-1 for over a day.
   `conveyor_poll` the user ran notifies on any failure. Exceptions in the loop
   are recorded too, not swallowed. The search's stderr/answer go to
   `~/.conveyor2/scheduler-search.log`.
+- ✅ **The scheduler's Jira search uses no model.** With `mcp_server` set, the
+  poll starts that MCP server and speaks MCP to it over stdio itself
+  (`mcp/jira-direct.js`, a hand-written JSON-RPC client: no new dependency):
+  initialize, tools/list, `searchJiraIssuesUsingJql` with the scheduler JQL,
+  fields `labels`, 20 results. cloudId = `tracker.site` when the tool takes a
+  site URL, else resolved once via getAccessibleAtlassianResources and cached
+  in `~/.conveyor2/atlassian-cloud-ids.json`. Why: a `claude -p` poll cost ~260k
+  cached tokens every 15 minutes (~$7–8/day idle) to run one search. An expired
+  OAuth login (mcp-remote prints "Authentication required" and would open a
+  browser) stops the server at once and fails the poll as "login has to be
+  renewed", notified on the first failure, no fallback. Any other failure (and
+  no `mcp_server`) falls back to `claude -p --model haiku`; the search log
+  records the path.
 - ✅ **A plan waiting for approval holds its slot for a day, not forever.**
   `stages.plan.approval_ttl_hours` (default 24, 0 = forever). Scheduled runs no
   longer wait for approval (see above), so this now covers manual `gated` runs

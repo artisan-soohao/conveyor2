@@ -369,6 +369,98 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     delete process.env.FAKE_SEARCH_ANSWER;
   }
 
+  console.log('\nscheduler: the Jira search talks MCP directly, with no claude and no tokens');
+  {
+    const sch = require('../scheduler');
+    const claudeOut = path.join(tmp, 'search-argv-direct.json');
+    const mcpOut = path.join(tmp, 'fake-mcp.jsonl');
+    const claudeDir = path.join(tmp, 'claude-config-direct');
+    fs.mkdirSync(claudeDir, { recursive: true });
+    const server = mode => ({ type: 'stdio', command: process.execPath, args: [path.join(__dirname, 'fake-mcp-jira.js')], env: { FAKE_MCP_MODE: mode, FAKE_MCP_OUT: mcpOut } });
+    fs.writeFileSync(path.join(claudeDir, '.claude.json'), JSON.stringify({ mcpServers: Object.fromEntries(['ok', 'empty', 'error', 'hang', 'auth', 'cloudid'].map(m => [`jira-${m}`, server(m)])) }));
+    const saved = { c: process.env.CONVEYOR2_CLAUDE, d: process.env.CLAUDE_CONFIG_DIR };
+    Object.assign(process.env, { CONVEYOR2_CLAUDE: path.join(__dirname, 'fake-claude-search.js'), CLAUDE_CONFIG_DIR: claudeDir, FAKE_SEARCH_OUT: claudeOut, FAKE_SEARCH_ANSWER: '[{"key":"KB-900","labels":[]}]' });
+    const sc = { label: 'scheduled', status: 'To Do' };
+    const reset = () => { for (const f of [claudeOut, mcpOut]) try { fs.unlinkSync(f); } catch { } };
+    const calls = () => fs.existsSync(mcpOut) ? fs.readFileSync(mcpOut, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : [];
+    const searchLog = () => fs.readFileSync(path.join(HOME, 'scheduler-search.log'), 'utf8');
+    const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const quick = { timeoutMs: 2000 };
+
+    reset();
+    let res = await sch.findCandidates(repo, sc, 'kotabuku.atlassian.net', 'jira-ok', quick);
+    let c = calls();
+    const search = c.find(x => x.call === 'searchJiraIssuesUsingJql');
+    check(res.path === 'direct' && res.keys.join() === 'KB-501,KB-502' && res.tickets[0].labels.join() === 'scheduled,repo-api', 'a direct search returns {tickets, keys} like parseTickets', JSON.stringify(res));
+    check(search && search.arguments.jql === sch.buildJql(sc) && search.arguments.cloudId === 'kotabuku.atlassian.net' && search.arguments.fields.join() === 'labels' && search.arguments.maxResults === 20,
+      'it runs the scheduler JQL with the site as cloudId, labels only, at most 20', JSON.stringify(search));
+    check(!c.some(x => x.call && x.call !== 'searchJiraIssuesUsingJql'), 'it calls nothing but the search (the search tool takes a site URL)', JSON.stringify(c));
+    check(!fs.existsSync(claudeOut), 'no claude process is started');
+    check(/path: direct MCP/.test(searchLog()) && /KB-501/.test(searchLog()), 'the search log says the direct path was used', searchLog());
+    await sleep(300);
+    check(!alive(c[0].started), 'the MCP server is shut down after the search');
+
+    reset();
+    res = await sch.findCandidates(repo, sc, 'kotabuku.atlassian.net', 'jira-empty', quick);
+    check(res.path === 'direct' && Array.isArray(res.keys) && res.keys.length === 0 && !res.error && !fs.existsSync(claudeOut), 'an empty result is no tickets, and no fallback', JSON.stringify(res));
+
+    reset();
+    const idsFile = path.join(HOME, 'atlassian-cloud-ids.json');
+    try { fs.unlinkSync(idsFile); } catch { }
+    res = await sch.findCandidates(repo, sc, 'https://kotabuku.atlassian.net', 'jira-cloudid', quick);
+    c = calls();
+    check(res.keys && res.keys.length === 2 && c.find(x => x.call === 'searchJiraIssuesUsingJql').arguments.cloudId === 'kb-cloud-id', 'a search tool that needs a UUID gets the cloudId of tracker.site', JSON.stringify(c));
+    reset();
+    await sch.findCandidates(repo, sc, 'kotabuku.atlassian.net', 'jira-cloudid', quick);
+    check(!calls().some(x => x.call === 'getAccessibleAtlassianResources') && JSON.parse(fs.readFileSync(idsFile, 'utf8'))['kotabuku.atlassian.net'] === 'kb-cloud-id', 'the cloudId is resolved once and cached', JSON.stringify(calls()));
+
+    reset();
+    res = await sch.findCandidates(repo, sc, 'kotabuku.atlassian.net', 'jira-error', quick);
+    let seen = fs.existsSync(claudeOut) ? JSON.parse(fs.readFileSync(claudeOut, 'utf8')) : null;
+    check(res.path === 'claude-fallback' && res.keys && res.keys.join() === 'KB-900' && /Jira is down/.test(res.direct_error || ''), 'a server error falls back to the claude -p search', JSON.stringify(res));
+    check(seen && seen.argv.join(' ').includes('--model haiku') && seen.argv.includes('--strict-mcp-config') && seen.mcp.mcpServers['jira-error'],
+      'the fallback runs on haiku, with only the named server', JSON.stringify(seen && seen.argv));
+    const prompt = seen ? seen.argv[seen.argv.length - 1] : '';
+    check(!/getAccessibleAtlassianResources/.test(prompt) && /kotabuku\.atlassian\.net/.test(prompt), 'the fallback prompt drops the site check when mcp_server is set', prompt);
+    check(/direct MCP failed: .*Jira is down[\s\S]*path: claude -p \(fallback\)/.test(searchLog()), 'the search log says it fell back, and why', searchLog());
+
+    reset();
+    let t0 = Date.now();
+    res = await sch.findCandidates(repo, sc, 'kotabuku.atlassian.net', 'jira-hang', quick);
+    c = calls();
+    check(res.path === 'claude-fallback' && /timed out/.test(res.direct_error || '') && Date.now() - t0 < 15000, 'a server that never answers times out, then falls back', JSON.stringify(res));
+    await sleep(300);
+    check(!alive(c[0].started), 'the hung server is killed (whole tree)');
+
+    reset();
+    t0 = Date.now();
+    res = await sch.findCandidates(repo, sc, 'kotabuku.atlassian.net', 'jira-auth', { timeoutMs: 20000 });
+    c = calls();
+    check(res.auth && /jira-auth login has to be renewed/.test(res.error || '') && !fs.existsSync(claudeOut), 'a server that wants a browser sign-in is an auth error, with no fallback', JSON.stringify(res));
+    check(Date.now() - t0 < 10000, 'and it does not wait for the sign-in to time out', `${Date.now() - t0} ms`);
+    await sleep(300);
+    check(!alive(c[0].started), 'the server is stopped before it can open a browser');
+
+    // An auth error notifies on the first failed poll: it will not fix itself.
+    const sent = [];
+    const stateFile = path.join(HOME, 'scheduler.json');
+    try { fs.unlinkSync(stateFile); } catch { }
+    const pr = await sch.tickGroup('kbauth', { label: 'scheduled', status: 'To Do', interval_min: 15, max_parallel: 3, repos: { shop: repo } },
+      { find: async () => ({ error: 'the atlassian-kb login has to be renewed', auth: true }), notify: m => sent.push(m), now: Date.now() });
+    check(/login has to be renewed/.test(pr.error) && sent.length === 1 && /login needs renewing/.test(sent[0].title), 'an expired login is recorded and notified on its first failure', JSON.stringify(sent));
+    try { fs.unlinkSync(stateFile); } catch { }
+
+    reset();
+    await sch.findCandidates(repo, sc, 'kotabuku.atlassian.net', null, quick);
+    seen = JSON.parse(fs.readFileSync(claudeOut, 'utf8'));
+    check(!calls().length && seen && /path: claude -p \(no scheduler.mcp_server set\)/.test(searchLog()) && /getAccessibleAtlassianResources/.test(seen.argv[seen.argv.length - 1]),
+      'with no mcp_server the claude -p search runs, with its site check', searchLog());
+
+    process.env.CONVEYOR2_CLAUDE = saved.c;
+    if (saved.d === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = saved.d;
+    delete process.env.FAKE_SEARCH_ANSWER;
+  }
+
   console.log('\na plan waiting for approval gives its slot back after approval_ttl_hours');
   {
     fs.writeFileSync(cfgFile, goodCfg.replace(/count: \d+/, 'count: 6'));
