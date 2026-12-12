@@ -161,3 +161,35 @@ again, put `scheduled` back. The scheduler only runs while the Claude app is ope
 **Stop everything in a project:** create `.conveyor/STOP`. Running runs end within a minute,
 keeping their slot and progress, and nothing new starts. Delete the file to allow runs again.
 Then `conveyor_resume` continues a stopped run (scheduled runs continue at the next poll).
+
+## Several repos, one Jira project
+
+When one Jira project feeds several repos, poll them together with a group in
+`~/.conveyor2/scheduler.yml` (one file per machine). Each repo still needs its own
+`.conveyor/config.yml`, but set `scheduler.enabled: false` in each one, so a ticket isn't picked
+up twice.
+
+```yaml
+groups:
+  shop:
+    site: mycompany.atlassian.net   # which Atlassian site
+    mcp_server: atlassian            # Jira MCP server for direct polls
+    jql: "project = SHOP"
+    label: scheduled
+    status: "To Do"
+    interval_min: 15
+    max_parallel: 3                  # runs at once, across all repos in the group
+    route_prefix: "repo-"
+    repos:                           # <name>: local path to the repo
+      web: C:/code/shop-web
+      api: C:/code/shop-api
+```
+
+**Labels:** a ticket needs `scheduled` **plus exactly one** `repo-<name>` label (`route_prefix` plus
+the repo's name under `repos:`). For example, `scheduled` + `repo-api` runs in `shop-api`. If a
+ticket has no repo label, an unknown one, or two, it's skipped, and `conveyor_poll` lists it with
+the reason.
+
+**A change across both repos** needs one ticket per repo, each with its own label. When one
+depends on the other, link them with "is blocked by". The blocked run doesn't wait: it builds what
+can stand alone and says in the MR what's left for the blocker.
