@@ -14,6 +14,8 @@ Why it works the way it does: [DECISIONS.md](DECISIONS.md). How it works inside:
 - **Claude Code CLI** (`claude`), installed and logged in.
 - **A Jira MCP server in Claude Code's user scope** (`~/.claude.json`, as `claude mcp list`
   shows it). A server set up only in the desktop app's config can't be seen by background runs.
+  Atlassian's remote MCP works on either endpoint: `https://mcp.atlassian.com/v2/mcp` or the
+  older `/v1/mcp` (Atlassian removes V1 on 2027-03-01). Nothing in Conveyor's config changes.
 - **To open PRs/MRs:** for GitHub, `gh` signed in (`gh auth login`). For GitLab, a GitLab MCP
   server with `create_merge_request`, also in user scope (no `glab` needed).
 - Read access to the private repo `artisan-soohao/conveyor2`.

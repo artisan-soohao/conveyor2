@@ -122,7 +122,8 @@ Run `node engine/tests/guardrails/run.js` after any change.
 
 - `journal.js` refuses `set stage` with exit 4 and records `interrupted` / `stopped`. Checkpoints
   are still recorded.
-- The guard denies pushes, PR/MR changes, `gh`/`glab api` writes, Jira writes and new agents.
+- The guard denies pushes, PR/MR changes, `gh`/`glab api` writes, Jira writes (including
+  Atlassian V2's `executeWrite` / `executeDestructive`; `executeRead` stays allowed) and new agents.
 - The launcher ends the run after a 60 s grace (`CONVEYOR2_STOP_GRACE_MS`). It keeps the slot,
   skips the Jira end update, and starts nothing.
 - `conveyor_start` and `conveyor_resume` refuse, and auto-resume waits, until the file is gone.
@@ -156,7 +157,30 @@ expired, the call fails at once with that error.
   An interrupted run keeps `conveyor-running`.
 
 What happened goes into `tracker.json`. The run skill does by hand any step not marked done.
-Comments on the ticket are still written by the model.
+Comments on the ticket are still written by the model (`jira-adapter`'s `tracker.comment`:
+`addCommentToJiraIssue` on V1, `addOrEditJiraIssueComment` on V2).
+
+**Atlassian MCP V1 and V2.** Both work, with no config change. The version is read from the
+server's tool schemas (`isV2`: `getJiraIssue` has `view`, `transitionJiraIssue` has
+`targetStatus`, or `getTransitionsForJiraIssue` and `addCommentToJiraIssue` are both gone), never
+from the URL. On V2:
+
+- Answers come inside `{ data }`. `issuesOf` and `issueOf` unwrap it.
+- `getJiraIssue` defaults to a compact view. That view drops type, parent, links, subtasks and
+  comments even when `fields` asks for them. `ticketArgs` adds `view: "full"` to the field list.
+  Story points come under `fields.customFields`, keyed by display name (`renderTicket` reads either
+  place). When the answer only counts the comments, `readTicket` reads them with
+  `listJiraIssueComments`.
+- A description or comment holding what markdown can't carry (panels, media, mentions) comes back
+  as HTML even when markdown was asked for. `renderTicket` turns it into the same markdown-ish
+  text (`htmlText`), so classify still finds its headings and lists.
+- `editJiraIssue` takes `fields: [{ id: "labels", value: [...] }]`, not V1's
+  `{ labels: [...] }` (`labelFields` picks the shape from the schema).
+- `transitionTo` has no `getTransitionsForJiraIssue` to read first. If the issue is already in the
+  status, it returns `{ already }`. Otherwise it tries `targetStatus: { name }`, then
+  `transition: { name }` (a configured name may be the transition's own name). If neither works,
+  it returns `{ missing, available }`, with the list read through `executeRead`
+  `listJiraIssueTransitions`. `{ dryRun: true }` finds the transition without performing it.
 
 **Polls** (`scheduler.js`): with an `mcp_server`, a poll calls `searchJiraIssuesUsingJql`
 directly, with a 90 s timeout. On any other failure it falls back to

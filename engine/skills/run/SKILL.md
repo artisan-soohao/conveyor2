@@ -289,7 +289,8 @@ node "$E/../mcp/ticket-direct.js" "$CONVEYOR2_RUN_DIR" claimed
 ```
 
 It prints one line; with `"ok": true` the transition is done (or noted as missing). Otherwise,
-or with `"ok": false`, do it with the Jira tools: read the available transitions first and
+or with `"ok": false`, do it with the Jira tools (`jira-adapter`, `tracker.transition`; it says
+how V1 and V2 of the Atlassian MCP differ): read the available transitions first and
 match by name. A missing transition is noted in the report, not forced.
 
 
@@ -529,6 +530,10 @@ Test output and stack traces carry passwords, tokens and connection strings.
 Never post raw output: cap each excerpt at ~40 lines and mask anything that
 looks like a credential (`KEY=value` for secret-looking keys, tokens, DSNs with
 passwords, private keys).
+
+Every Jira comment in this skill goes through the `jira-adapter` `tracker.comment` binding:
+`addCommentToJiraIssue` on the Atlassian MCP V1, `addOrEditJiraIssueComment` (`commentBody`
+in markdown) on V2. Use whichever this session's Jira server offers.
 
 ## Never
 

@@ -55,8 +55,9 @@ function denyStopped(what) {
   const s = stopped();
   if (s) deny(`STOP file present (${s.path}): ${what} is not permitted while it exists. The run is stopped: end the session now; it resumes from its last checkpoint once the file is deleted.`);
 }
-/* Tracker writes through MCP: Jira/Confluence tools that change something. */
-const TRACKER_WRITE = /(jira|confluence|atlassian).*(edit|transition|add|create|update|delete|worklog|link)|(edit|transition|add|create|update|delete)\w*(jira|confluence|issue|comment|worklog)/i;
+/* Tracker writes through MCP: Jira/Confluence tools that change something, and Atlassian V2's
+ * generic executeWrite / executeDestructive (any operation found through discover). */
+const TRACKER_WRITE = /(jira|confluence|atlassian).*(edit|transition|add|create|update|delete|worklog|link)|(edit|transition|add|create|update|delete)\w*(jira|confluence|issue|comment|worklog)|__execute(Write|Destructive)$/i;
 const esc = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const norm = p => path.resolve(p).replace(/\\/g, '/').toLowerCase();
 

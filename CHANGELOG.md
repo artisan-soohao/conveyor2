@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.2.0 (2026-12-12): Atlassian MCP V2
+
+Conveyor works with Atlassian's remote MCP V2 (`https://mcp.atlassian.com/v2/mcp`) as well as V1,
+which Atlassian removes on 2027-03-01. Switch the server's URL when you like: nothing in Conveyor's
+config changes. To get it: reinstall, then restart the Claude app.
+
+### The direct Jira calls assumed V1
+- **Was:** polls, ticket reads, labels and transitions spoke V1 only. V2 wraps every answer in
+  `{ data }`, so a V2 poll found no issues. It also has no `getTransitionsForJiraIssue`, takes
+  `editJiraIssue` fields as a list, and leaves links, parent, type and comments out of
+  `getJiraIssue` unless asked for the full view.
+- **Now:** `jira-direct.js` reads the version from the server's tool schemas, never its URL. On V2 it
+  reads the ticket with `view: "full"` (story points from `fields.customFields`) and writes labels as
+  `[{ id: "labels", value }]`. It transitions by `targetStatus` (then by transition name) and turns HTML
+  bodies into the same text. KB-418's `ticket.txt` is identical from V1 and V2.
+
+### Comments and the STOP guard named V1 tools
+- **Was:** the skills told the model to comment with `addCommentToJiraIssue`, which V2 doesn't have.
+  The STOP guard didn't catch V2's `executeWrite` / `executeDestructive`.
+- **Now:** `jira-adapter` and the run skill name both (`addOrEditJiraIssueComment` on V2) and say how V2
+  differs. Under STOP the guard denies V2's generic writes too, and `executeRead` stays allowed.
+
 ## 2.1.0 (2026-12-12): efficiency round
 
 Runs are cheaper and faster, and anything that doesn't need a model no longer uses one.

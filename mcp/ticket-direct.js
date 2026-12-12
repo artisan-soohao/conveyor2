@@ -10,7 +10,8 @@
  * Done by the model, each of these put the whole issue (6-8k characters of JSON, from
  * getJiraIssue, editJiraIssue, getTransitionsForJiraIssue, transitionJiraIssue) into the main
  * session for every later turn. Here they go through the MCP server named by
- * tracker.mcp_server (else scheduler.mcp_server), as the scheduler's poll does (jira-direct.js).
+ * tracker.mcp_server (else scheduler.mcp_server), as the scheduler's poll does (jira-direct.js);
+ * Atlassian's MCP V1 and V2 both work (jira-direct.js reads which from the server's tools).
  *
  *   start    reads the ticket into <run-dir>/ticket.txt as plain text (summary, type, status,
  *            labels, points, parent, links, subtasks, description, people's comments; no URLs,
@@ -58,9 +59,7 @@ async function run(runDir, step, { direct = require('./jira-direct'), timeoutMs,
   if (step === 'start') {
     const r = await direct.session(opts, async api => {
       const out = {};
-      const raw = await api.call('getJiraIssue', { issueIdOrKey: key, fields: direct.TICKET_FIELDS, responseContentFormat: 'markdown' });
-      const issue = raw && (raw.fields ? raw : (direct.issuesOf(raw) || [])[0]);
-      if (!issue || !issue.fields || String(issue.key).toUpperCase() !== key.toUpperCase()) throw new Error(`could not read ${key} from the getJiraIssue answer`);
+      const issue = await direct.readTicket(api, key);
       const text = direct.renderTicket(issue);
       fs.writeFileSync(path.join(runDir, 'ticket.txt'), text);
       out.chars = text.length;

@@ -16,6 +16,15 @@
  * The cloudId: when the search tool's cloudId accepts a site URL, the site is passed
  * as is; otherwise it is resolved once through getAccessibleAtlassianResources and
  * cached in ~/.conveyor2/atlassian-cloud-ids.json.
+ *
+ * Atlassian's remote MCP V1 (/v1/mcp, removed 2027-03-01) and V2 (/v2/mcp) both work. The
+ * version is read from the server's own tool schemas, never from its URL (isV2 below):
+ *   - V2 wraps every answer in { data: ... }: issuesOf/issueOf unwrap it.
+ *   - getJiraIssue: V2 answers a "compact" view unless asked; ticketArgs adds view: "full" (which
+ *     with `fields` returns them all, story points under fields.customFields).
+ *   - editJiraIssue: V2 takes fields as a list of { id, value }, V1 as an object.
+ *   - transitions: V2 has no getTransitionsForJiraIssue; transitionTo moves by targetStatus, and
+ *     reads the list through executeRead listJiraIssueTransitions when it has to.
  */
 const fs = require('fs');
 const path = require('path');
@@ -33,8 +42,14 @@ function saveId(site, id) {
   try { const m = readIds(); m[hostOf(site)] = id; fs.mkdirSync(home(), { recursive: true }); fs.writeFileSync(CLOUD_IDS(), JSON.stringify(m, null, 2)); } catch { }
 }
 
-/* Issues out of a searchJiraIssuesUsingJql answer: {issues:[...]}, {issues:{nodes:[...]}} or a bare array. */
+/* V2 answers { data: <the answer> }; V1 answers the answer itself. */
+function unwrap(v) {
+  return v && typeof v === 'object' && !Array.isArray(v) && v.data && typeof v.data === 'object' && !v.fields && !v.issues ? v.data : v;
+}
+/* Issues out of a searchJiraIssuesUsingJql answer: {issues:[...]}, {issues:{nodes:[...]}} or a bare array
+ * (each possibly inside V2's { data }). */
 function issuesOf(v) {
+  v = unwrap(v);
   if (Array.isArray(v)) return v;
   if (!v || typeof v !== 'object') return null;
   if (Array.isArray(v.issues)) return v.issues;
@@ -174,6 +189,24 @@ function search({ def, cwd, jql, site, KEY_RE, log = () => { }, timeoutMs = TIME
 
 const TICKET_FIELDS = ['summary', 'description', 'status', 'issuetype', 'priority', 'labels', 'parent', 'issuelinks', 'subtasks', 'comment', 'customfield_10016'];
 
+/* The server is Atlassian's V2 MCP: told by its schemas (getJiraIssue has view presets,
+ * transitionJiraIssue takes a targetStatus, or getTransitionsForJiraIssue/addCommentToJiraIssue are gone). */
+const propsOf = (tools, suffix) => { const t = (tools || []).find(x => x.name.endsWith(suffix)); return t ? ((t.inputSchema && t.inputSchema.properties) || {}) : null; };
+function isV2(tools) {
+  const get = propsOf(tools, 'getJiraIssue'), tr = propsOf(tools, 'transitionJiraIssue');
+  return !!((get && get.view) || (tr && tr.targetStatus) || (tr && !propsOf(tools, 'getTransitionsForJiraIssue') && !propsOf(tools, 'addCommentToJiraIssue')));
+}
+/* getJiraIssue arguments for the whole ticket, as this server takes them. */
+function ticketArgs(props, key) {
+  const args = { issueIdOrKey: key };
+  if (!props || props.fields) args.fields = TICKET_FIELDS;
+  if (!props || props.responseContentFormat) args.responseContentFormat = 'markdown';
+  // V2: `fields` overrides the fetch, but the default "compact" view still drops type, parent,
+  // links, subtasks and comments from the answer; "full" keeps what was asked for.
+  if (props && props.view) args.view = 'full';
+  return args;
+}
+
 /* One issue, read the way the run skill's tracker.get would read it. opts: { def, cwd, key, site, log, timeoutMs }.
  * Returns { issue } (the raw issue object) or { error, auth? }. */
 function getIssue({ def, cwd, key, site, log = () => { }, timeoutMs = TIMEOUT_MS }) {
@@ -181,9 +214,7 @@ function getIssue({ def, cwd, key, site, log = () => { }, timeoutMs = TIMEOUT_MS
     const tool = tools.find(t => /getJiraIssue$/.test(t.name));
     if (!tool) return { error: `the MCP server has no getJiraIssue tool (it has ${tools.length} tools)` };
     const props = (tool.inputSchema && tool.inputSchema.properties) || {};
-    const args = { issueIdOrKey: key };
-    if (props.fields) args.fields = TICKET_FIELDS;
-    if (props.responseContentFormat) args.responseContentFormat = 'markdown';
+    const args = ticketArgs(props, key);
     const cid = await cloudIdFor(rpc, tools, tool, site);
     if (cid.error) return cid;
     if (cid.cloudId) args.cloudId = cid.cloudId;
@@ -193,7 +224,7 @@ function getIssue({ def, cwd, key, site, log = () => { }, timeoutMs = TIMEOUT_MS
     if (result && result.isError) return { error: `getJiraIssue error: ${text.slice(0, 300) || 'no details'}`, auth: AUTH_RE.test(text) };
     let data = result && result.structuredContent;
     if (!data || typeof data !== 'object') { try { data = JSON.parse(text); } catch { data = null; } }
-    const issue = data && (data.fields ? data : (issuesOf(data) || [])[0]);
+    const issue = issueOf(data);
     if (!issue || !issue.fields || String(issue.key).toUpperCase() !== String(key).toUpperCase()) return { error: `could not read ${key} from the getJiraIssue answer: ${text.slice(0, 200)}` };
     return { issue };
   }, timeoutMs);
@@ -205,6 +236,10 @@ function getIssue({ def, cwd, key, site, log = () => { }, timeoutMs = TIMEOUT_MS
 function session({ def, cwd, site, log = () => { }, timeoutMs = TIMEOUT_MS }, fn) {
   return withServer(def, cwd, log, async (rpc, tools) => {
     const api = {
+      tools,
+      v2: isV2(tools),
+      /* The input properties of the tool ending in suffix, or null when the server has none. */
+      props: suffix => propsOf(tools, suffix),
       async call(suffix, args) {
         const tool = tools.find(t => t.name.endsWith(suffix));
         if (!tool) throw new Error(`the MCP server has no ${suffix} tool`);
@@ -223,7 +258,28 @@ function session({ def, cwd, site, log = () => { }, timeoutMs = TIMEOUT_MS }, fn
     try { return await fn(api); } catch (e) { return { error: e.message, auth: !!e.auth }; }
   }, timeoutMs);
 }
-const issueOf = d => d && (d.fields ? d : (issuesOf(d) || [])[0]);
+function issueOf(d) { d = unwrap(d); return d && (d.fields ? d : (issuesOf(d) || [])[0]); }
+
+/* The whole ticket through a session: getJiraIssue as this server takes it; on a server whose issue
+ * answer counts the comments without carrying them (V2's lighter views), they are read with
+ * listJiraIssueComments. Returns the issue object. */
+async function readTicket(api, key) {
+  const issue = issueOf(await api.call('getJiraIssue', ticketArgs(api.props('getJiraIssue'), key)));
+  if (!issue || !issue.fields || String(issue.key).toUpperCase() !== String(key).toUpperCase()) throw new Error(`could not read ${key} from the getJiraIssue answer`);
+  const c = issue.fields.comment;
+  if (c && !Array.isArray(c.comments) && !Array.isArray(c.nodes) && c.total > 0 && api.props('listJiraIssueComments')) {
+    const r = unwrap(await api.call('listJiraIssueComments', { issueIdOrKey: key, maxResults: 20, orderBy: '-created', responseContentFormat: 'markdown' }));
+    issue.fields.comment = { ...c, comments: ((r && r.comments) || []).slice().reverse() };
+  }
+  return issue;
+}
+
+/* editJiraIssue's fields for a new label list: V2 takes a list of { id, value } (a list value
+ * replaces the whole multi-select), V1 an object keyed by field. */
+function labelFields(api, labels) {
+  const f = api.props ? (api.props('editJiraIssue') || {}).fields : null;
+  return f && f.type === 'array' ? [{ id: 'labels', value: labels }] : { labels };
+}
 
 /* Labels: add and remove some, keep every other label. Returns { labels, changed }. */
 async function editLabels(api, key, { add = [], remove = [] }) {
@@ -232,22 +288,63 @@ async function editLabels(api, key, { add = [], remove = [] }) {
   const before = (cur.fields.labels || []).map(String);
   const labels = Array.from(new Set([...before.filter(l => !remove.includes(l)), ...add]));
   const changed = labels.length !== before.length || labels.some(l => !before.includes(l));
-  if (changed) await api.call('editJiraIssue', { issueIdOrKey: key, fields: { labels } });
+  if (changed) await api.call('editJiraIssue', { issueIdOrKey: key, fields: labelFields(api, labels) });
   return { labels, changed };
 }
 
 /* Move the issue through the transition named `name` (matched, case ignored, by the transition's
  * name or the status it leads to). Returns { done } , { already } (no such transition but the issue is
- * already there) or { missing, available }. */
-async function transitionTo(api, key, name) {
+ * already there) or { missing, available }. With dryRun nothing changes: { would: <the
+ * transitionJiraIssue arguments>, via } stands in for { done }.
+ *
+ * V1 (getTransitionsForJiraIssue): read the list, match, transition by id.
+ * V2 (transitionJiraIssue takes targetStatus; no getTransitionsForJiraIssue): unless the issue is
+ * already there, move by targetStatus: { name }, then by transition: { name } (`name` may be the
+ * transition's own name). The list (executeRead listJiraIssueTransitions) is read only to say what
+ * is available when neither works, and for a dry run. */
+async function transitionTo(api, key, name, { dryRun = false } = {}) {
   const want = String(name).trim().toLowerCase();
-  const tr = await api.call('getTransitionsForJiraIssue', { issueIdOrKey: key });
-  const list = (tr && (tr.transitions || (Array.isArray(tr) ? tr : null))) || [];
-  const hit = list.find(t => String(t.name || '').toLowerCase() === want) || list.find(t => String((t.to && t.to.name) || '').toLowerCase() === want);
-  if (hit) { await api.call('transitionJiraIssue', { issueIdOrKey: key, transition: { id: String(hit.id) } }); return { done: hit.name }; }
-  const cur = issueOf(await api.call('getJiraIssue', { issueIdOrKey: key, fields: ['status'] }));
-  if (cur && cur.fields && String((cur.fields.status && cur.fields.status.name) || '').toLowerCase() === want) return { already: true };
-  return { missing: true, available: list.map(t => t.name) };
+  const exact = String(name).trim();
+  const trProps = (api.props && api.props('transitionJiraIssue')) || {};
+  const status = async () => { const cur = issueOf(await api.call('getJiraIssue', { issueIdOrKey: key, fields: ['status'] })); return String((cur && cur.fields && cur.fields.status && cur.fields.status.name) || ''); };
+  const move = async (args, label) => {
+    const a = { issueIdOrKey: key, ...args };
+    if (dryRun) return { would: a, via: label };
+    await api.call('transitionJiraIssue', a);
+    return { done: label };
+  };
+  const match = list => list.find(t => String(t.name || '').toLowerCase() === want) || list.find(t => String((t.to && t.to.name) || '').toLowerCase() === want);
+  const listOf = tr => { tr = unwrap(tr); return (tr && (tr.transitions || (Array.isArray(tr) ? tr : null))) || []; };
+
+  if (!api.props || api.props('getTransitionsForJiraIssue') || !trProps.targetStatus) {
+    const list = listOf(await api.call('getTransitionsForJiraIssue', { issueIdOrKey: key }));
+    const hit = match(list);
+    if (hit) return move({ transition: { id: String(hit.id) } }, hit.name);
+    if ((await status()).toLowerCase() === want) return { already: true };
+    return { missing: true, available: list.map(t => t.name) };
+  }
+
+  const v2List = async () => {
+    if (!api.props('executeRead')) return null;
+    try { return listOf(await api.call('executeRead', { name: 'listJiraIssueTransitions', inputs: { issueIdOrKey: key } })); }
+    catch (e) { if (e.auth) throw e; return null; }
+  };
+  if ((await status()).toLowerCase() === want) return { already: true };
+  if (dryRun) {
+    const list = await v2List();
+    if (!list) return { would: { issueIdOrKey: key, targetStatus: { name: exact } }, via: exact, unconfirmed: true };
+    const hit = match(list);
+    if (!hit) return { missing: true, available: list.map(t => t.name) };
+    const byStatus = String((hit.to && hit.to.name) || '').toLowerCase() === want;
+    return move(byStatus ? { targetStatus: { name: hit.to.name } } : { transition: { name: hit.name } }, hit.name);
+  }
+  let first;
+  for (const args of [{ targetStatus: { name: exact } }, { transition: { name: exact } }]) {
+    try { return await move(args, exact); }
+    catch (e) { if (e.auth) throw e; first = first || e; }
+  }
+  const list = await v2List();
+  return { missing: true, available: list ? list.map(t => t.name) : [], reason: first && first.message };
 }
 
 /* An ADF document (description or comment not in markdown) as plain text. */
@@ -263,9 +360,36 @@ function adfText(n) {
   if (/^(paragraph|heading|codeBlock|blockquote|rule|table|tableRow|mediaSingle|panel)$/.test(n.type)) return inner + '\n\n';
   return inner;
 }
-const textField = v => (typeof v === 'string' ? v : adfText(v)).replace(/\n{3,}/g, '\n\n').trim();
+/* An HTML body as the same markdown-ish text: V2 sends a description or comment as HTML when it
+ * holds what markdown cannot carry (panels, media, mentions), even when markdown was asked for. */
+const ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#039': "'" };
+function htmlText(h) {
+  return String(h)
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<h([1-6])[^>]*>([\s\S]*?)<\/h\1>/gi, (m, n, t) => `\n\n${'#'.repeat(+n)} ${t}\n\n`)
+    .replace(/<ol[^>]*>([\s\S]*?)<\/ol>/gi, (m, t) => { let n = 0; return '\n\n' + t.replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, (x, b) => `\n${++n}. ${b.replace(/<\/?p[^>]*>/gi, ' ').trim()}\n`) + '\n\n'; })
+    .replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, (m, t) => `\n- ${t.replace(/<\/?p[^>]*>/gi, ' ').trim()}\n`)
+    .replace(/<\/?em>/gi, '_')
+    .replace(/<\/?(p|div|ul|ol|table|tr|blockquote|pre|hr)[^>]*>/gi, '\n\n')
+    .replace(/<\/?(strong|b)>/gi, '**').replace(/<\/?code>/gi, '`')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&(#\d+|#x[0-9a-f]+|\w+);/gi, (m, e) => e[0] === '#' ? (e === '#039' ? "'" : String.fromCodePoint(e[1].toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : +e.slice(1))) : (ENT[e.toLowerCase()] ?? m))
+    .replace(/[ \t]+\n/g, '\n').replace(/(?<=\n(- |\d+\. )[^\n]*)\n{2,}(?=- |\d+\. )/g, '\n');
+}
+const isHtml = v => typeof v === 'string' && /^\s*<(p|h[1-6]|ul|ol|div|table|blockquote|pre)\b[^>]*>/i.test(v);
+const textField = v => (typeof v === 'string' ? (isHtml(v) ? htmlText(v) : v) : adfText(v)).replace(/\n{3,}/g, '\n\n').trim();
 const nameOf = v => (v && (v.name || v.value || v.displayName)) || '';
 const briefOf = i => `${i.key} "${(i.fields && i.fields.summary) || ''}"${i.fields && i.fields.status ? ` (${nameOf(i.fields.status)})` : ''}`;
+
+/* Story points: V1 has customfield_10016 on the fields; V2 lists custom fields under
+ * fields.customFields, keyed by display name, as { id, value }. */
+function storyPoints(f) {
+  if (f.customfield_10016 != null) return String(f.customfield_10016);
+  const cf = f.customFields && typeof f.customFields === 'object' ? Object.entries(f.customFields) : [];
+  const hit = cf.find(([, v]) => v && v.id === 'customfield_10016') || cf.find(([k]) => /story point/i.test(k));
+  const v = hit && hit[1] && typeof hit[1] === 'object' ? hit[1].value : hit && hit[1];
+  return v != null && typeof v !== 'object' ? String(v) : '';
+}
 
 /* The issue as the plain text the run works from (ticket.txt): everything tracker.get asks for,
  * without the API's URLs, ids and icons. Conveyor's own comments (they start "**Conveyor") are left out. */
@@ -273,7 +397,7 @@ function renderTicket(issue, { maxComments = 10, maxCommentChars = 2000 } = {}) 
   const f = issue.fields || {};
   const out = [`${issue.key}: ${f.summary || ''}`];
   const meta = [['Type', nameOf(f.issuetype)], ['Status', nameOf(f.status)], ['Priority', nameOf(f.priority)],
-    ['Labels', (f.labels || []).join(', ')], ['Story points', f.customfield_10016 != null ? String(f.customfield_10016) : '']];
+    ['Labels', (f.labels || []).join(', ')], ['Story points', storyPoints(f)]];
   for (const [k, v] of meta) if (v) out.push(`${k}: ${v}`);
   if (f.parent && f.parent.key) out.push(`Parent: ${briefOf(f.parent)}`);
   for (const l of f.issuelinks || []) {
@@ -293,4 +417,4 @@ function renderTicket(issue, { maxComments = 10, maxCommentChars = 2000 } = {}) 
   return out.join('\n') + '\n';
 }
 
-module.exports = { TICKET_FIELDS, search, getIssue, session, editLabels, transitionTo, renderTicket, adfText, parseSearchResult, issuesOf, AUTH_RE, TIMEOUT_MS };
+module.exports = { htmlText, TICKET_FIELDS, search, getIssue, session, readTicket, ticketArgs, isV2, editLabels, transitionTo, renderTicket, adfText, parseSearchResult, issuesOf, issueOf, unwrap, AUTH_RE, TIMEOUT_MS };

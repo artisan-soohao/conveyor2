@@ -1,7 +1,7 @@
 {
   "name": "conveyor2",
   "displayName": "Conveyor 2 engine",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "The background run behind the Conveyor 2 MCP server: plan, implement, tests, proof-checked review, PR. Loaded by the MCP's launcher with --plugin-dir; not installed on its own.",
   "author": { "name": "Artisan" },
   "license": "UNLICENSED"

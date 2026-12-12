@@ -1,6 +1,6 @@
 {
   "name": "@artisan/conveyor2-mcp",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "Name a task, get a pull request. An MCP server that runs plan, implement, test and proof-checked review in the background and opens the PR.",
   "private": true,
   "license": "UNLICENSED",

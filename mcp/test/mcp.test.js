@@ -249,6 +249,9 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     const adf = { type: 'doc', content: [{ type: 'heading', content: [{ type: 'text', text: 'Outcome' }] }, { type: 'bulletList', content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'one' }] }] }] }] };
     check(/Outcome/.test(jd.adfText(adf)) && /- one/.test(jd.adfText(adf)), 'an ADF description reads as text with its list items');
     check(/Description:\n\(none\)/.test(jd.renderTicket({ key: 'KB-1', fields: { summary: 's' } })), 'a ticket with no description says so');
+    const html = '<h2>Acceptance Criteria</h2><ol><li><p><strong>Given</strong> a page</p></li><li><p>it loads</p></li></ol><div data-type="panel-info"><p>Draft &amp; don&#039;t</p></div><ul><li><p><code>a.php</code></p></li><li><p>b</p></li></ul>';
+    const ht = jd.renderTicket({ key: 'KB-1', fields: { summary: 's', description: html } });
+    check(/\n## Acceptance Criteria\n\n1\. \*\*Given\*\* a page\n2\. it loads\n\nDraft & don't\n\n- `a\.php`\n- b\n/.test(ht), 'an HTML description (V2 sends one when it holds panels) reads as the same markdown-ish text', ht);
   }
 
   console.log('\na crash keeps its slot');
@@ -483,7 +486,7 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     const claudeDir = path.join(tmp, 'claude-config-direct');
     fs.mkdirSync(claudeDir, { recursive: true });
     const server = mode => ({ type: 'stdio', command: process.execPath, args: [path.join(__dirname, 'fake-mcp-jira.js')], env: { FAKE_MCP_MODE: mode, FAKE_MCP_OUT: mcpOut } });
-    fs.writeFileSync(path.join(claudeDir, '.claude.json'), JSON.stringify({ mcpServers: Object.fromEntries(['ok', 'empty', 'error', 'hang', 'auth', 'cloudid'].map(m => [`jira-${m}`, server(m)])) }));
+    fs.writeFileSync(path.join(claudeDir, '.claude.json'), JSON.stringify({ mcpServers: Object.fromEntries(['ok', 'empty', 'error', 'hang', 'auth', 'cloudid', 'v2', 'v2lite', 'v2bare'].map(m => [`jira-${m}`, server(m)])) }));
     const saved = { c: process.env.CONVEYOR2_CLAUDE, d: process.env.CLAUDE_CONFIG_DIR };
     Object.assign(process.env, { CONVEYOR2_CLAUDE: path.join(__dirname, 'fake-claude-search.js'), CLAUDE_CONFIG_DIR: claudeDir, FAKE_SEARCH_OUT: claudeOut, FAKE_SEARCH_ANSWER: '[{"key":"KB-900","labels":[]}]' });
     const sc = { label: 'scheduled', status: 'To Do' };
@@ -561,6 +564,79 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     seen = JSON.parse(fs.readFileSync(claudeOut, 'utf8'));
     check(!calls().length && seen && /path: claude -p \(no scheduler.mcp_server set\)/.test(searchLog()) && /getAccessibleAtlassianResources/.test(seen.argv[seen.argv.length - 1]),
       'with no mcp_server the claude -p search runs, with its site check', searchLog());
+
+    console.log('\nAtlassian MCP V2 (/v2/mcp): the same search, ticket read, labels and transitions');
+    {
+      const jd = require('../jira-direct');
+      const lean = require('../lean');
+      const opts = mode => ({ def: lean.mcpServerConfig(`jira-${mode}`, repo), cwd: repo, site: 'kotabuku.atlassian.net', timeoutMs: 5000 });
+      const callsOf = name => calls().filter(x => x.call === name);
+
+      reset();
+      res = await sch.findCandidates(repo, sc, 'kotabuku.atlassian.net', 'jira-v2', quick);
+      check(res.path === 'direct' && res.keys.join() === 'KB-501,KB-502' && res.tickets[0].labels.join() === 'scheduled,repo-api', 'a V2 search answer ({ data: { issues } }) parses', JSON.stringify(res));
+      check(callsOf('searchJiraIssuesUsingJql')[0].arguments.fields.join() === 'labels' && callsOf('searchJiraIssuesUsingJql')[0].arguments.cloudId === 'kotabuku.atlassian.net', 'with fields [labels] and the site as cloudId', JSON.stringify(calls()));
+      check(jd.parseSearchResult({ content: [{ type: 'text', text: JSON.stringify({ data: { isLast: true, issues: [] } }) }] }, /^[A-Z]+-\d+$/).keys.length === 0, 'an empty V2 search is no tickets, not an error');
+
+      reset();
+      let out = await jd.session(opts('v2'), async api => ({ v2: api.v2, text: jd.renderTicket(await jd.readTicket(api, 'KB-9')) }));
+      const get = callsOf('getJiraIssue')[0];
+      check(out.v2 === true && get && get.arguments.view === 'full' && get.arguments.fields.includes('issuelinks'), 'the server is told V2 by its schemas, and the ticket is read with view full plus the fields', JSON.stringify(get));
+      for (const [re, what] of [[/^KB-9: Add a changelog file/, 'summary'], [/Type: Story/, 'type'], [/Status: To Do/, 'status'], [/Labels: scheduled/, 'labels'], [/Story points: 3/, 'story points (fields.customFields)'],
+        [/Parent: KB-1 "The epic" \(To Do\)/, 'parent'], [/Link: is blocked by KB-2 "First this" \(Done\)/, 'links'], [/AC-1 the file lists this release/, 'description'], [/- Pat, 2026-12-01: Use Keep a Changelog\./, 'comments']])
+        check(re.test(out.text || ''), `the V2 ticket text has its ${what}`, out.text || JSON.stringify(out));
+      check(!/Conveyor plan/.test(out.text || '') && !callsOf('listJiraIssueComments').length, 'Conveyor\'s own comments are left out, and comments carried by the issue need no second read');
+
+      reset();
+      out = await jd.session(opts('v2lite'), async api => jd.renderTicket(await jd.readTicket(api, 'KB-9')));
+      check(/- Pat, 2026-12-01: Use Keep a Changelog\./.test(out) && callsOf('listJiraIssueComments').length === 1, 'an issue that only counts its comments has them read with listJiraIssueComments, oldest first', out);
+
+      reset();
+      out = await jd.session(opts('v2'), api => jd.editLabels(api, 'KB-9', { add: ['conveyor-running'], remove: ['scheduled'] }));
+      const edit = callsOf('editJiraIssue')[0];
+      check(out.changed && edit && JSON.stringify(edit.arguments.fields) === JSON.stringify([{ id: 'labels', value: ['conveyor-running'] }]), 'V2 labels are written as fields [{ id: labels, value }]', JSON.stringify(edit));
+      check(callsOf('getJiraIssue')[0].arguments.fields.join() === 'labels', 'after reading fields [labels]');
+
+      reset();
+      out = await jd.session(opts('v2'), api => jd.transitionTo(api, 'KB-9', 'In Progress'));
+      let trs = callsOf('transitionJiraIssue');
+      check(out.done === 'In Progress' && trs.length === 1 && trs[0].arguments.targetStatus.name === 'In Progress' && !trs[0].arguments.transition, 'a V2 transition moves by targetStatus', JSON.stringify(calls()));
+      check(!calls().some(x => /getTransitions/.test(x.call || '')), 'and never asks for getTransitionsForJiraIssue');
+      reset();
+      out = await jd.session(opts('v2'), api => jd.transitionTo(api, 'KB-9', 'Start work'));
+      trs = callsOf('transitionJiraIssue');
+      check(out.done === 'Start work' && trs.length === 2 && trs[1].arguments.transition.name === 'Start work', 'a transition\'s own name works too (targetStatus, then transition by name)', JSON.stringify(trs));
+      reset();
+      out = await jd.session(opts('v2'), api => jd.transitionTo(api, 'KB-9', 'To Do'));
+      check(out.already === true && !callsOf('transitionJiraIssue').length, 'an issue already in the status is { already }, with no transition', JSON.stringify(out));
+      reset();
+      out = await jd.session(opts('v2'), api => jd.transitionTo(api, 'KB-9', 'Nowhere'));
+      check(out.missing && out.available.join() === 'Start work,Send to review' && callsOf('executeRead')[0].arguments.name === 'listJiraIssueTransitions', 'no such status: { missing, available }, the list read through executeRead listJiraIssueTransitions', JSON.stringify(out));
+      reset();
+      out = await jd.session(opts('v2bare'), api => jd.transitionTo(api, 'KB-9', 'Nowhere'));
+      check(out.missing && Array.isArray(out.available) && /No transition/.test(out.reason || ''), 'with no executeRead it is still { missing }, with the server\'s reason', JSON.stringify(out));
+      reset();
+      out = await jd.session(opts('v2'), api => jd.transitionTo(api, 'KB-9', 'In Progress', { dryRun: true }));
+      check(out.would && out.would.targetStatus.name === 'In Progress' && out.via === 'Start work' && !callsOf('transitionJiraIssue').length, 'a dry run finds the transition and performs nothing', JSON.stringify(out));
+      reset();
+      out = await jd.session(opts('ok'), api => jd.transitionTo(api, 'KB-9', 'In Progress', { dryRun: true }));
+      check(out.would && out.would.transition.id === '21' && !callsOf('transitionJiraIssue').length, 'V1 dry run: the transition id from getTransitionsForJiraIssue', JSON.stringify(out));
+
+      // The launcher's own steps, end to end, on a V2 server.
+      reset();
+      const rd = path.join(tmp, 'run-v2');
+      fs.mkdirSync(rd, { recursive: true });
+      fs.writeFileSync(path.join(rd, 'resolved-config.json'), JSON.stringify({ project: { repo }, tracker: { provider: 'jira', mcp_server: 'jira-v2', site: 'kotabuku.atlassian.net', states: { claimed: 'In Progress', pr_open: 'In Review' } } }));
+      fs.writeFileSync(path.join(rd, 'task.json'), JSON.stringify({ key: 'KB-9', scheduled: true, scheduler_label: 'scheduled' }));
+      const td = require('../ticket-direct');
+      const st = await td.run(rd, 'start', { timeoutMs: 5000 });
+      const cl = await td.run(rd, 'claimed', { timeoutMs: 5000 });
+      const en = await td.run(rd, 'end', { timeoutMs: 5000, status: 'pr_opened' });
+      const tt = fs.existsSync(path.join(rd, 'ticket.txt')) ? fs.readFileSync(path.join(rd, 'ticket.txt'), 'utf8') : '';
+      check(st.ok && st.picked_up === true && /Story points: 3/.test(tt) && /Link: is blocked by KB-2/.test(tt), 'ticket-direct start on V2 writes ticket.txt and swaps the label', JSON.stringify(st));
+      check(cl.ok && /moved to In Progress/.test(cl.claimed) && en.ok && /labelled conveyor-pr-open; moved to In Review/.test(en.end), 'claimed and end transition by targetStatus and relabel', JSON.stringify([cl, en]));
+      check(callsOf('editJiraIssue').map(x => x.arguments.fields[0].value.join()).join(' | ') === 'conveyor-running | conveyor-pr-open', 'the label edits keep only what Conveyor changes', JSON.stringify(callsOf('editJiraIssue')));
+    }
 
     process.env.CONVEYOR2_CLAUDE = saved.c;
     if (saved.d === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = saved.d;

@@ -21,14 +21,33 @@ capability that resolves to nothing must be treated as unresolved (see
 list the available tools and bind each capability to whichever one ends with
 the exact suffix named below.
 
+Atlassian's remote MCP comes in two versions, and either may be connected: V1
+(`/v1/mcp`, removed 2027-03-01) and V2 (`/v2/mcp`). Tell them apart by the tools
+the server offers, never by its name or URL: a server with
+`__addOrEditJiraIssueComment` and no `__getTransitionsForJiraIssue` is V2.
+
 | Capability | Bind to any tool ending in... | Fallback 1 | Fallback 2 |
 |---|---|---|---|
 | `tracker.search` | `__searchJiraIssuesUsingJql` | `acli jira issue search` | REST `/rest/api/3/search` |
 | `tracker.get` | `__getJiraIssue` | `acli` | REST `/rest/api/3/issue/{key}` |
 | `tracker.transition` | `__transitionJiraIssue` | `acli` | REST `/transitions` |
-| `tracker.comment` | `__addCommentToJiraIssue` | `acli` | REST `/comment` |
+| `tracker.comment` | `__addCommentToJiraIssue` (V1) or `__addOrEditJiraIssueComment` (V2) | `acli` | REST `/comment` |
 | `tracker.label` | `__editJiraIssue` | `acli` | REST `/issue/{key}` |
-| `tracker.transitions_for` | `__getTransitionsForJiraIssue` | — | REST |
+| `tracker.transitions_for` | `__getTransitionsForJiraIssue` (V1); V2: `__executeRead` with `name: "listJiraIssueTransitions"` | — | REST |
+
+What differs on V2 (every answer comes inside `{ "data": ... }`):
+
+- `tracker.get`: pass `view: "full"` with `fields`; the default compact view leaves
+  out the type, parent, links, subtasks and comments. Story points are under
+  `fields.customFields` (`"Story point estimate": { "id": "customfield_10016", "value": 3 }`).
+  If the answer only counts the comments (`comment: { total: N }`), read them with
+  `__listJiraIssueComments`.
+- `tracker.label`: `editJiraIssue`'s `fields` is a list, `[{ "id": "labels", "value": [<every label to keep>] }]`;
+  on V1 it is an object, `{ "labels": [...] }`. Either way the list replaces all labels.
+- `tracker.transition`: `transitionJiraIssue` takes `targetStatus: { "name": "<status>" }` or
+  `transition: { "name": "<transition name>" }` (V1: `transition: { "id" }` from `tracker.transitions_for`).
+- `tracker.comment`: `addOrEditJiraIssueComment` with `commentBody` in markdown (the default);
+  it returns the new comment's `commentId`. Pass `commentId` to edit a comment instead.
 
 Resolve once per run and cache the bindings in the journal (store the actual
 resolved tool name, not just the capability name — that's what makes the
@@ -49,8 +68,9 @@ otherwise it is still a park.
 ## Amending one comment instead of appending many
 
 The progress comment is a single comment, edited in place, identified by the
-marker in `tracker.progress_comment.marker`. Fetch the ticket's comments, find
-the one containing the marker, and edit it. Only create a new comment when none
+marker in `tracker.progress_comment.marker`. Fetch the ticket's comments (V2:
+`__listJiraIssueComments`), find the one containing the marker, and edit it (V2:
+`addOrEditJiraIssueComment` with its `commentId` and the whole new body). Only create a new comment when none
 carries the marker. A run that appends produces forty comments on a ticket that
 took four ticks.
 
@@ -58,8 +78,10 @@ took four ticks.
 
 `tracker.states` maps an engine state to a **transition name**, and a transition
 that isn't available from the ticket's current status will fail. Always read the
-available transitions first and match by name; if the mapped transition isn't
-offered, that is a park with a clear reason, not something to force.
+available transitions first and match by name (or by the status it leads to); if
+the mapped transition isn't offered, that is a park with a clear reason, not
+something to force. On V2, `transitionJiraIssue` with `targetStatus` finds the
+transition itself and fails when none leads there: the same park.
 
 ## Redaction is mandatory
 

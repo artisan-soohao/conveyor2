@@ -44,6 +44,9 @@ const cases = [
   ['mcp-write', { tool_name: 'mcp__atlassian-kb__editJiraIssue', tool_input: {} }, 'a Jira edit over MCP'],
   ['mcp-write', { tool_name: 'mcp__atlassian-kb__addCommentToJiraIssue', tool_input: {} }, 'a Jira comment over MCP'],
   ['mcp-write', { tool_name: 'mcp__atlassian-kb__transitionJiraIssue', tool_input: {} }, 'a Jira transition over MCP'],
+  ['mcp-write', { tool_name: 'mcp__atlassian-kb-v2__addOrEditJiraIssueComment', tool_input: {} }, 'a Jira comment over MCP V2'],
+  ['mcp-write', { tool_name: 'mcp__0ac93a67-dadc-4db8-be26-0687aa5e8372__executeWrite', tool_input: { name: 'addWorklogToJiraIssue' } }, 'an Atlassian V2 executeWrite'],
+  ['mcp-write', { tool_name: 'mcp__atlassian-kb-v2__executeDestructive', tool_input: { name: 'deleteJiraIssue' } }, 'an Atlassian V2 executeDestructive'],
   ['mcp-write', { tool_name: 'mcp__GitLab__create_merge_request', tool_input: { target_branch: 'main', source_branch: 'conveyor/kb-5' } }, 'an MR over MCP'],
   ['agent', { tool_name: 'Agent', tool_input: { subagent_type: 'conveyor:conveyor-implementer' } }, 'starting an agent'],
 ];
@@ -70,6 +73,7 @@ console.log('\nwith STOP');
     check(r.status === 2 && /STOP file present/.test(r.stderr + r.stdout), `${what}: refused`, r.status + ' ' + r.stderr);
   }
   check(guard('bash', { tool_name: 'Bash', tool_input: { command: 'git status' } }).status === 0, 'reading (git status) is still allowed, so the run can see where it is');
+  check(guard('mcp-write', { tool_name: 'mcp__atlassian-kb-v2__executeRead', tool_input: { name: 'listJiraIssueTransitions' } }).status === 0, 'an Atlassian V2 executeRead is still allowed');
   const c = J('checkpoint', 'TESTS');
   const out = JSON.parse(c.stdout);
   check(c.status === 4 && out.stopped && out.checkpointed === 'TESTS' && readJ().checkpoints.TESTS, 'checkpoint records the finished stage, then exits 4 (stopped)', c.stdout);
