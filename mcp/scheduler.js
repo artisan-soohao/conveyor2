@@ -230,7 +230,7 @@ function failed({ stateKey, label, error, now, force, urgent, notify = notifyDes
 }
 
 /* One poll of one scheduler (a repo's own, or a group). `find`, `notify` and `resumeStart` are injectable for tests. */
-async function poll({ stateKey, label, sc, site, mcpServer, cwd, repoPaths, target, find, force, now, notify = notifyDesktop, resumeStart = runs.start }) {
+async function poll({ stateKey, label, sc, site, mcpServer, cwd, repoPaths, target, find, force, now, notify = notifyDesktop, resumeStart = runs.start, depCheck = null }) {
   const state = readState();
   const last = stateKey ? (state.groups || {})[stateKey] : state.last_tick;
   if (!force && last && now - last < sc.interval_min * 60000 * 0.8) return { picked: [], skipped: [], error: null, throttled: true };
@@ -258,40 +258,83 @@ async function poll({ stateKey, label, sc, site, mcpServer, cwd, repoPaths, targ
   const { routed, unrouted } = target(found.tickets || (found.keys || []).map(k => ({ key: k, labels: [] })));
   const picked = [], skipped = unrouted.map(u => `${u.key} (${u.reason})`);
   const st = readState(); st.picked = st.picked || {};
+
+  // Hold tickets whose dependencies are not merged into the base yet (deps.js).
+  let holds = {};
+  if (depCheck && routed.length) {
+    st.deps = st.deps || {};
+    try {
+      const r = await depCheck({ routed, cache: st.deps, now });
+      holds = (r && r.holds) || {};
+      for (const c of (r && r.comments) || []) { try { await (r.comment || (() => { }))(c.key, c.body); } catch (e) { process.stderr.write(`conveyor: could not comment on ${c.key}: ${e.message}\n`); } }
+    } catch (e) {
+      // Without an answer nothing is known about the order: hold everything this poll.
+      for (const t of routed) holds[t.key] = { hold: true, reason: `dependency check failed: ${(e && e.message) || e}` };
+    }
+  }
+  const wasHeld = st.held || {};
+  st.held = {};
   for (const t of routed) {
+    const h = holds[t.key];
+    if (h && h.hold) {
+      st.held[t.key] = { reason: h.reason, since: (wasHeld[t.key] && wasHeld[t.key].since) || now };
+      skipped.push(`${t.key} (${h.reason})`);
+      continue;
+    }
     if (picked.length >= room) { skipped.push(`${t.key} (waiting for a free run)`); continue; }
     // A ticket whose last run stopped part-way is not held back by the 24h rule: starting it resumes that run.
     const last = st.picked[t.key] && now - st.picked[t.key] < REPICK_MS ? runs.latestFor(t.key, t.repo) : null;
     if (st.picked[t.key] && now - st.picked[t.key] < REPICK_MS && !(last && !runs.whyNotResumable(last, 'start'))) { skipped.push(`${t.key} (already picked in the last 24h)`); continue; }
     try {
       runs.start({ repo: t.repo, task: t.key, scheduled: { label: sc.label } });
-      st.picked[t.key] = now; picked.push(t.name ? `${t.key} -> ${t.name}` : t.key);
+      st.picked[t.key] = now; picked.push(`${t.name ? `${t.key} -> ${t.name}` : t.key}${wasHeld[t.key] ? ' (unblocked)' : ''}`);
     } catch (e) { skipped.push(`${t.key} (${String(e.message).split('\n')[0]})`); }
   }
   for (const k of Object.keys(st.picked)) if (now - st.picked[k] > 7 * 86400000) delete st.picked[k];
+  for (const k of Object.keys(st.deps || {})) if (now - (st.deps[k].at || 0) > 30 * 86400000) delete st.deps[k];
   writeState(st);
   if (picked.length) notify({ title: 'Conveyor: scheduled pickup', body: picked.join(', ') });
   return { picked, skipped, resumed: resumedLines, error: null };
 }
 
+/* The dependency hold for a scheduler, or null when it is off (wait_for_dependencies: false) or
+ * there is no MCP server to read tickets through. */
+function depCheckFor({ sc, site, mcpServer, cwd, repos }) {
+  if (sc.wait_for_dependencies === false || !mcpServer) return null;
+  const def = mcpServerConfig(mcpServer, cwd);
+  if (!def) return null;
+  const deps = require('./deps');
+  const log = s => { try { fs.appendFileSync(SEARCH_LOG(), s + '\n'); } catch { } };
+  const jira = deps.jiraVia({ def, cwd, site, log });
+  const judge = deps.claudeJudge({ cwd, model: sc.judge_model || 'sonnet' });
+  const baseOf = repo => { try { const c = config.load(repo); return (c.scm.pr && c.scm.pr.target) || c.scm.base; } catch { return 'main'; } };
+  return async ({ routed, cache, now }) => {
+    const r = await deps.check({ routed, repos, routePrefix: sc.route_prefix || 'repo-', baseOf, cache, jira, judge, now });
+    return { ...r, comment: (k, b) => jira.comment(k, b) };
+  };
+}
+
 /* A repo's own scheduler (scheduler: in its .conveyor/config.yml). */
-async function tick(repo, { find = findCandidates, force = false, now = Date.now(), notify = notifyDesktop, resumeStart } = {}) {
+async function tick(repo, { find = findCandidates, force = false, now = Date.now(), notify = notifyDesktop, resumeStart, depCheck } = {}) {
   const cfg = config.load(repo);
   const sc = cfg.scheduler;
   if (!sc.enabled) return { picked: [], skipped: [], error: 'scheduler is not enabled in .conveyor/config.yml' };
   const label = path.basename(cfg.project.repo);
   const problems = config.problems(cfg);
   if (problems.length) return failed({ stateKey: null, label, error: `.conveyor/config.yml: ${problems.join('; ')}`, now, force, notify });
-  return poll({ stateKey: null, label, sc, site: cfg.tracker.site, mcpServer: sc.mcp_server || cfg.tracker.mcp_server || null,
-    cwd: repo, repoPaths: [cfg.project.repo], find, force, now, notify, resumeStart,
+  const mcpServer = sc.mcp_server || cfg.tracker.mcp_server || null;
+  if (depCheck === undefined) depCheck = depCheckFor({ sc, site: cfg.tracker.site, mcpServer, cwd: repo, repos: { [label]: repo } });
+  return poll({ stateKey: null, label, sc, site: cfg.tracker.site, mcpServer,
+    cwd: repo, repoPaths: [cfg.project.repo], find, force, now, notify, resumeStart, depCheck,
     target: tickets => ({ routed: tickets.map(t => ({ key: t.key, repo })), unrouted: [] }) });
 }
 
 /* A group: one Jira project, several repos. */
-async function tickGroup(name, group, { find = findCandidates, force = false, now = Date.now(), notify = notifyDesktop, resumeStart } = {}) {
+async function tickGroup(name, group, { find = findCandidates, force = false, now = Date.now(), notify = notifyDesktop, resumeStart, depCheck } = {}) {
   const first = Object.values(group.repos)[0];
+  if (depCheck === undefined) depCheck = depCheckFor({ sc: group, site: group.site, mcpServer: group.mcp_server || null, cwd: first, repos: group.repos });
   return poll({ stateKey: name, label: `group ${name}`, sc: group, site: group.site, mcpServer: group.mcp_server || null,
-    cwd: first, repoPaths: Object.values(group.repos), find, force, now, notify, resumeStart,
+    cwd: first, repoPaths: Object.values(group.repos), find, force, now, notify, resumeStart, depCheck,
     target: tickets => route(tickets, group) });
 }
 

@@ -119,6 +119,9 @@ agents:
 | `scheduler.max_parallel` | `3` | Scheduled runs at once. Can't be more than `workspace.slots.count`. |
 | `scheduler.label` / `status` / `jql` | `scheduled` / `To Do` / none | Which tickets get picked up. |
 | `scheduler.mcp_server` | none | Jira MCP server name from `claude mcp list`. Polls call it directly instead of `claude -p`. Also used to read and claim tickets with no model. `tracker.mcp_server` works too. |
+| `scheduler.wait_for_dependencies` | `true` | Hold a ticket until the work it builds on is merged into the base: its "is blocked by" links, plus sibling subtasks a judge finds it needs. Label `no-wait` skips it. Needs an MCP server. |
+| `scheduler.judge_model` | `sonnet` | Model for the dependency judge. |
+| `notify.on_pr` | none | Command run when a run ends with a PR, e.g. to post to Teams. Gets `CONVEYOR_KEY`, `CONVEYOR_PR_URL`, `CONVEYOR_STATUS`, `CONVEYOR_SUMMARY`, `CONVEYOR_REPO`, `CONVEYOR_BRANCH`. |
 | `tracker.site` | none | Which Atlassian site, when you have more than one connected. |
 | `tracker.states` | all `null` | Transitions for claimed / MR open / needs help. |
 | `run.mcp_servers` | all servers | The MCP servers a run loads. Fewer servers means cheaper turns. |
@@ -157,6 +160,11 @@ the ticket.
 **Scheduled tickets:** label a ticket `scheduled` while it's in To Do. Conveyor swaps that label
 to `conveyor-running`, then to `conveyor-pr-open` or `conveyor-needs-help`. To queue a ticket
 again, put `scheduled` back. The scheduler only runs while the Claude app is open.
+
+**Order:** you can label a whole plan `scheduled` at once. A ticket that builds on another
+ticket's unmerged work (a Jira "is blocked by" link, or a sibling subtask the dependency judge
+picks) waits in To Do, and the poll says what it's waiting on. It starts on the first poll after
+that PR is merged. Add the label `no-wait` to start one anyway.
 
 **Stop everything in a project:** create `.conveyor/STOP`. Running runs end within a minute,
 keeping their slot and progress, and nothing new starts. Delete the file to allow runs again.

@@ -209,7 +209,9 @@
         "status": { "type": "string", "default": "To Do", "description": "Only tickets in this Jira status are picked up." },
         "interval_min": { "type": "integer", "minimum": 5, "maximum": 1440, "default": 15 },
         "max_parallel": { "type": "integer", "minimum": 1, "maximum": 10, "default": 3, "description": "Most scheduled runs at once (never more than workspace.slots.count)." },
-        "jql": { "type": "string", "description": "Optional extra JQL ANDed to the search, e.g. project = KB." }
+        "jql": { "type": "string", "description": "Optional extra JQL ANDed to the search, e.g. project = KB." },
+        "wait_for_dependencies": { "type": "boolean", "default": true, "description": "Hold a ticket until the work it builds on is merged into the base: its 'is blocked by' links, plus sibling subtasks a judge (claude -p) finds it needs. Label no-wait skips the hold. Needs tracker.mcp_server." },
+        "judge_model": { "type": "string", "default": "sonnet", "description": "Model for the dependency judge." }
       }
     },
 

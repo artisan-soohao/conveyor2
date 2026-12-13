@@ -26,6 +26,27 @@ Notes from the 2026-12-07 design chat. ✅ = decided, ❓ = still open.
   is nothing to save: no PR, just the notification and a Jira comment, and the
   slot is freed.
 
+## Scheduled tickets wait for the work they build on (2026-12-13)
+
+- ✅ **The scheduler holds a ticket until its dependencies are merged into the base.** A run
+  always branches from `scm.pr.target`, so a ticket that builds on another ticket's code would
+  start on a branch without it. At pickup, the dependencies are every "is blocked by" link plus
+  the sibling subtasks (same parent) that a judge (`claude -p`, sonnet, no tools) finds it needs.
+  The judgement is cached in `scheduler.json` until the ticket or a sibling changes, so a poll
+  costs no model call. A dependency is merged when its Jira status is Done or a PR for it (title
+  has the key, or branch `conveyor/<key>`) is merged into the base of the repo its
+  `repo-<name>` label routes it to (`gh`). Example: TM-1602 (ordering) copies the PII module
+  TM-1601 adds in user-tealive-be and reruns TM-1599's tests, so it waits for both PRs.
+- ✅ **Unsure or failed means hold.** Starting on the wrong base wastes a run and leaves a PR that
+  doesn't build; waiting costs a poll. The poll result says why each ticket waits; a new hold is
+  commented on the ticket once. Label `no-wait` starts it anyway.
+- ✅ **This holds before a run, it doesn't stop one.** It doesn't undo "a `blocked_by` link no
+  longer stops a run": a run that has started still builds what stands alone.
+- ✅ **Release is automatic.** Every poll re-checks merge state (cheap), so the poll after the
+  merge starts the ticket, marked "unblocked". Queue a whole plan at once; Conveyor orders it.
+- ✅ **`notify.on_pr`:** a command run when a run ends with a PR (Teams, Slack). Details in
+  `CONVEYOR_*` env vars; best effort, 30 s, recorded in `run.json` (`pr_hook`).
+
 ## Scheduled runs: plan as a record, decide, don't ask (2026-12-11)
 
 - ✅ **No plan gate for scheduled runs, whatever the ticket.** The scheduler
