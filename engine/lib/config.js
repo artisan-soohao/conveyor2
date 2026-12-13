@@ -66,7 +66,7 @@ function withDefaults(c, repo) {
   out.stages.test = { infra_signatures: [], ...(out.stages.test || {}) };
 
   out.scheduler = { enabled: false, label: 'scheduled', status: 'To Do', interval_min: 15, max_parallel: 3, ...(out.scheduler || {}) };
-  out.run = { mcp_servers: null, plugins: [], ...(out.run || {}) };
+  out.run = { mcp_servers: null, plugins: [], tools: null, ...(out.run || {}) };
   out.agents = { ...(out.agents || {}) };
   out.agents.models = { ...AGENT_MODELS, ...(out.agents.models || {}) };
   out.autonomy = { push: 'auto', pr: 'auto', ...(out.autonomy || {}) };
@@ -97,6 +97,7 @@ function problems(c) {
   const rn = c.run || {};
   const strList = v => Array.isArray(v) && v.every(x => typeof x === 'string' && x.trim());
   if (rn.mcp_servers != null && !strList(rn.mcp_servers)) p.push('run.mcp_servers must be a list of MCP server names');
+  if (rn.tools != null && rn.tools !== 'all' && !(Array.isArray(rn.tools) && rn.tools.length && strList(rn.tools))) p.push("run.tools must be a list of built-in tool names, or 'all'");
   if (rn.plugins != null && !(Array.isArray(rn.plugins) && (!rn.plugins.length || strList(rn.plugins)))) p.push('run.plugins must be a list of plugin names');
   const bf = c.stages.implement && c.stages.implement.batch_files;
   if (bf != null && !(Number.isInteger(bf) && bf >= 0)) p.push('stages.implement.batch_files must be a whole number of files (0 = never split the implementer)');

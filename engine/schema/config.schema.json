@@ -35,7 +35,9 @@
         "mcp_servers": { "type": "array", "items": { "type": "string" },
           "description": "The only MCP servers a run loads (names as in claude mcp list: local, project .mcp.json or user scope), e.g. [atlassian-kb, GitLab, gitnexus]. Set, it also keeps claude.ai connectors out and switches off every plugin except the engine, the plugins of the skills this config names and run.plugins. Conveyor's own server is not needed inside a run." },
         "plugins": { "type": "array", "items": { "type": "string" }, "default": [],
-          "description": "Extra plugins (by name) a lean run keeps, beyond those of stages.*.skill and preflight skill: services." }
+          "description": "Extra plugins (by name) a lean run keeps, beyond those of stages.*.skill and preflight skill: services." },
+        "tools": { "oneOf": [ { "type": "array", "items": { "type": "string" }, "minItems": 1 }, { "const": "all" }, { "type": "null" } ], "default": null,
+          "description": "The built-in tools a run loads (claude --tools). Unset: Task, Bash, Read, Grep, Glob, Edit, Write, Skill, ToolSearch, Monitor, TaskStop. 'all' loads every built-in tool. MCP tools are not affected." }
       }
     },
 

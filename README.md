@@ -126,6 +126,7 @@ agents:
 | `tracker.states` | all `null` | Transitions for claimed / MR open / needs help. |
 | `run.mcp_servers` | all servers | The MCP servers a run loads. Fewer servers means cheaper turns. |
 | `run.plugins` | `[]` | Plugins a run keeps beyond the ones it needs. |
+| `run.tools` | the 11 a run uses | Built-in tools a run loads (`claude --tools`). The default saves about 17k tokens on every turn; `all` loads every built-in tool. |
 | `agents.models.*` | see above | Model for each agent. Classify only uses a model when its rules can't decide. |
 | `stages.plan.approval` | `auto` | `gated` holds manual runs until you approve the plan. Scheduled runs never wait. |
 | `stages.implement.batch_files` | `8` | Large touch-sets are implemented in groups of this many files. |

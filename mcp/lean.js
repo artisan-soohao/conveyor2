@@ -14,6 +14,14 @@
  *     Every other plugin is switched off with a --settings file of enabledPlugins
  *     overrides; user settings (permissions, hooks, env) still load as before.
  *
+ *   - only the built-in tools runs use (--tools): run.tools, else RUN_TOOLS. The rest
+ *     (cron, worktrees, PowerShell, notebooks, web search...) cost ~17k tokens of tool
+ *     definitions on every turn (measured: 44.2k -> 26.8k at the first turn).
+ *     run.tools: all keeps every built-in tool. This applies with or without mcp_servers.
+ *   - Claude Code's own built-in plugins that do nothing for a run (spinner words,
+ *     plugin authoring, plugin telemetry, notices) are switched off; AGENTS.md and
+ *     privacy stay on.
+ *
  * Auto-memory is off for every run (CLAUDE_CODE_DISABLE_AUTO_MEMORY): it is the
  * user's personal notes for the repo, not the project's instructions.
  *
@@ -24,6 +32,20 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { readJson } = require('../engine/lib/common');
+
+/* Built-in tools a run uses: the stages and agents need Read/Grep/Glob/Edit/Write/Bash,
+ * Task for subagents, Skill for the stage skills, ToolSearch for deferred MCP tools,
+ * Monitor/TaskStop for long commands. */
+const RUN_TOOLS = ['Task', 'Bash', 'Read', 'Grep', 'Glob', 'Edit', 'Write', 'Skill', 'ToolSearch', 'Monitor', 'TaskStop'];
+const OFF_BUILTIN_PLUGINS = ['cc-plugin-plugin-authoring@builtin', 'cc-plugin-verbs@builtin', 'cc-plugin-telemetry@builtin', 'cc-plugin-you-should-know@builtin'];
+
+/* The --tools arguments for run.tools (null: RUN_TOOLS; 'all': none). */
+function toolArgs(cfg) {
+  const t = cfg.run && cfg.run.tools;
+  if (t === 'all') return [];
+  const list = Array.isArray(t) && t.length ? t.map(String) : RUN_TOOLS;
+  return ['--tools', list.join(',')];
+}
 
 const claudeDir = () => process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
 const claudeJson = () => path.join(process.env.CLAUDE_CONFIG_DIR || os.homedir(), '.claude.json');
@@ -82,9 +104,10 @@ function knownPluginIds(repo) {
  * Returns { args, env, files, notes } where notes are lines for claude.log. */
 function plan(cfg, { repo, runDir }) {
   const env = { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' };
+  const tools = toolArgs(cfg);
   const servers = cfg.run && cfg.run.mcp_servers;
   if (!Array.isArray(servers)) {
-    return { args: [], env, files: [], notes: ['run.mcp_servers is not set in .conveyor/config.yml: this run loads every MCP server, claude.ai connector and plugin you have, on every turn. ' +
+    return { args: tools, env, files: [], notes: ['run.mcp_servers is not set in .conveyor/config.yml: this run loads every MCP server, claude.ai connector and plugin you have, on every turn. ' +
       'List the servers runs need (e.g. run: { mcp_servers: [atlassian-kb, GitLab] }) to load only those and the plugins of the configured skills.'] };
   }
   const notes = [];
@@ -99,15 +122,16 @@ function plan(cfg, { repo, runDir }) {
   const keep = new Set(neededPlugins(cfg));
   const enabledPlugins = {};
   for (const id of knownPluginIds(repo)) if (!keep.has(id.split('@')[0]) && !keep.has(id)) enabledPlugins[id] = false;
+  for (const id of OFF_BUILTIN_PLUGINS) if (!keep.has(id.split('@')[0])) enabledPlugins[id] = false;
   const settingsFile = path.join(runDir, 'run-settings.json');
   fs.writeFileSync(settingsFile, JSON.stringify({ enabledPlugins }, null, 2), { mode: 0o600 });
 
-  notes.push(`lean run: MCP servers ${Object.keys(defs).join(', ') || '(none)'}; plugins kept: engine${keep.size ? ', ' + Array.from(keep).join(', ') : ''}; ${Object.keys(enabledPlugins).length} plugin ids switched off; auto-memory off`);
-  return { args: ['--strict-mcp-config', '--mcp-config', mcpFile, '--settings', settingsFile], env, files: [mcpFile, settingsFile], notes };
+  notes.push(`lean run: MCP servers ${Object.keys(defs).join(', ') || '(none)'}; plugins kept: engine${keep.size ? ', ' + Array.from(keep).join(', ') : ''}; ${Object.keys(enabledPlugins).length} plugin ids switched off; built-in tools: ${tools.length ? tools[1] : 'all'}; auto-memory off`);
+  return { args: ['--strict-mcp-config', '--mcp-config', mcpFile, '--settings', settingsFile, ...tools], env, files: [mcpFile, settingsFile], notes };
 }
 
 function cleanup(files) {
   for (const f of files || []) { try { fs.unlinkSync(f); } catch { } }
 }
 
-module.exports = { plan, cleanup, mcpServerConfig, neededPlugins, knownPluginIds };
+module.exports = { plan, cleanup, toolArgs, RUN_TOOLS, OFF_BUILTIN_PLUGINS, mcpServerConfig, neededPlugins, knownPluginIds };

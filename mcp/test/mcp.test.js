@@ -184,6 +184,10 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     check(ep['es-mcp@uploads'] === false && ep['understand@ua'] === false && ep['data@synced'] === false && ep['review-std@synced'] === false && ep['es-mcp@synced'] === false,
       'every other installed, enabled and claude.ai-synced plugin is switched off', JSON.stringify(ep));
     check(!('keep-me@market' in ep) && !('keep-me@synced' in ep) && !Object.keys(ep).some(k => /^conveyor2@/.test(k)), 'run.plugins and the engine stay on', JSON.stringify(ep));
+    check(ep['cc-plugin-verbs@builtin'] === false && ep['cc-plugin-plugin-authoring@builtin'] === false && !('cc-plugin-privacy@builtin' in ep) && !('cc-plugin-agents-md@builtin' in ep),
+      'built-in plugins a run has no use for are off; privacy and AGENTS.md stay on', JSON.stringify(ep));
+    const ti = argvL.indexOf('--tools');
+    check(ti > -1 && argvL[ti + 1] === 'Task,Bash,Read,Grep,Glob,Edit,Write,Skill,ToolSearch,Monitor,TaskStop', 'claude gets only the built-in tools runs use (--tools)', JSON.stringify(argvL));
     check(lean.mcp && !fs.existsSync(lean.mcp.path) && !fs.existsSync(lean.settings.path), 'both files are removed when the run ends');
     const logL = fs.readFileSync(path.join(dirL, 'claude.log'), 'utf8');
     check(/"no-such-server".*goes without it/.test(logL) && /lean run: MCP servers jira-x/.test(logL), 'claude.log names a missing server and what the run loads', logL.slice(0, 800));
@@ -196,6 +200,12 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     const cfgm = require('../../engine/lib/config');
     check(cfgm.problems(cfgm.withDefaults({ scm: { base: 'main', provider: 'github' }, stages: { test: { command: 'x' } }, run: { mcp_servers: 'GitLab' } }, repo)).some(x => /run\.mcp_servers/.test(x)),
       'run.mcp_servers that is not a list is a config problem');
+    check(JSON.stringify(lean.toolArgs({ run: { tools: 'all' } })) === '[]' && JSON.stringify(lean.toolArgs({ run: { tools: ['Read', 'Bash'] } })) === '["--tools","Read,Bash"]' &&
+      lean.toolArgs({ run: {} })[1] === lean.RUN_TOOLS.join(','), "run.tools: a list replaces the default, 'all' loads every built-in tool");
+    check(JSON.stringify(lean.plan({ run: { mcp_servers: null } }, { repo, runDir: repo }).args) === JSON.stringify(['--tools', lean.RUN_TOOLS.join(',')]), 'the built-in tool list applies without run.mcp_servers too');
+    const base = { scm: { base: 'main', provider: 'github' }, stages: { test: { command: 'x' } } };
+    check(cfgm.problems(cfgm.withDefaults({ ...base, run: { tools: 'some' } }, repo)).some(x => /run\.tools/.test(x)) &&
+      !cfgm.problems(cfgm.withDefaults({ ...base, run: { tools: 'all' } }, repo)).some(x => /run\.tools/.test(x)), "run.tools must be a list or 'all'");
   }
 
   console.log('\nthe launcher reads the Jira ticket itself, with no model');
