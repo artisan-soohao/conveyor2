@@ -19,7 +19,7 @@ const APPROVALS = ['auto', 'gated'];
  * frontmatter) and, for the review engine, CONVEYOR_REVIEW_MODEL. Why these
  * defaults: DECISIONS.md, "Agent models".
  */
-const AGENT_MODELS = { run: 'sonnet', classify: 'haiku', planner: 'opus', plan_reviewer: 'sonnet', reviewer: 'opus', implementer: 'sonnet', test_author: 'sonnet' };
+const AGENT_MODELS = { run: 'sonnet', classify: 'haiku', planner: 'opus', plan_reviewer: 'sonnet', reviewer: 'opus', verifier: 'sonnet', auditor: 'sonnet', implementer: 'sonnet', test_author: 'sonnet' };
 const MODEL_ALIASES = ['haiku', 'sonnet', 'opus', 'fable'];
 
 function repoRoot(dir) {
@@ -63,7 +63,8 @@ function withDefaults(c, repo) {
   out.stages.plan = { approval: 'auto', approval_ttl_hours: 24, ...(out.stages.plan || {}) };
   out.stages.implement = { skill: null, ...(out.stages.implement || {}) };
   out.stages.review = { skill: null, max_fix_loops: 2, ...(out.stages.review || {}) };
-  out.stages.test = { infra_signatures: [], ...(out.stages.test || {}) };
+  out.stages.test = { infra_signatures: [], filter: null, ...(out.stages.test || {}) };
+  out.runner = { pipeline: false, ...(out.runner || {}) };
 
   out.scheduler = { enabled: false, label: 'scheduled', status: 'To Do', interval_min: 15, max_parallel: 3, ...(out.scheduler || {}) };
   out.run = { mcp_servers: null, plugins: [], ...(out.run || {}) };

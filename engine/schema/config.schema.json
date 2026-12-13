@@ -23,7 +23,9 @@
       "additionalProperties": false,
       "properties": {
         "hard_timeout_minutes": { "type": "integer", "minimum": 5, "maximum": 480, "default": 120,
-          "description": "Wall clock for one background run, enforced by the launcher, not the model." }
+          "description": "Wall clock for one background run, enforced by the launcher, not the model." },
+        "pipeline": { "type": "boolean", "default": false,
+          "description": "Run REVIEW, its fix rounds and SUITE in code (the launcher), not in the run session: the session hands over after GOALS and is started again for SHIP. Each fix is one fresh implementer or test-author call." }
       }
     },
 
@@ -46,7 +48,7 @@
       "properties": {
         "models": {
           "type": "object",
-          "description": "The model each engine agent runs on. Unset keys keep the defaults: run sonnet (the run session itself, claude --model), classify haiku, planner opus, plan_reviewer sonnet, reviewer opus, implementer sonnet, test_author sonnet. Applied through the Agent tool's model parameter (reviewer: the review engine's --model). Changing these does not invalidate a stopped run's checkpoints.",
+          "description": "The model each engine agent runs on. Unset keys keep the defaults: run sonnet (the run session itself, claude --model), classify haiku, planner opus, plan_reviewer sonnet, reviewer opus, verifier sonnet (review engine: proves goals the harness cannot run), auditor sonnet (review engine: judges each fresh proof), implementer sonnet, test_author sonnet. Applied through the Agent tool's model parameter (reviewer: the review engine's --model). Changing these does not invalidate a stopped run's checkpoints.",
           "additionalProperties": false,
           "properties": {
             "run": { "enum": ["haiku", "sonnet", "opus", "fable"] },
@@ -54,6 +56,8 @@
             "planner": { "enum": ["haiku", "sonnet", "opus", "fable"] },
             "plan_reviewer": { "enum": ["haiku", "sonnet", "opus", "fable"] },
             "reviewer": { "enum": ["haiku", "sonnet", "opus", "fable"] },
+            "verifier": { "enum": ["haiku", "sonnet", "opus", "fable"] },
+            "auditor": { "enum": ["haiku", "sonnet", "opus", "fable"] },
             "implementer": { "enum": ["haiku", "sonnet", "opus", "fable"] },
             "test_author": { "enum": ["haiku", "sonnet", "opus", "fable"] }
           }
@@ -183,6 +187,8 @@
           "properties": {
             "command": { "type": "string", "description": "Runs the test suite, e.g. php artisan test or npm test." },
             "cwd": { "type": "string", "default": ".", "description": "Relative to the repo root." },
+            "filter": { "type": ["string", "null"],
+              "description": "Appended to command to run one named test, with {name} replaced, e.g. --filter={name} (artisan/phpunit) or -t {name} (jest). Set, the review engine runs a goal's own test itself (no agent) and checks it fails with the source change undone." },
             "probe": { "type": "string", "description": "A quick command conveyor_doctor runs to prove tests can start." },
             "infra_signatures": { "type": "array", "items": { "type": "string" },
               "description": "Regexes in test output that mean the environment is broken, not that a test failed." }

@@ -56,6 +56,26 @@ State lives under `~/.conveyor2/`: `runs/<project>/<run-id>/` (one folder per ru
 questions are settled the narrower way, and the MR lists them under **Decisions made**, next to
 an **Impact** section.
 
+## Pipeline runner (`runner.pipeline: true`)
+
+The launcher runs three phases instead of one session:
+
+1. **Run session** up to GOALS. `journal.js checkpoint GOALS` (or `set stage REVIEW|SUITE`) exits 5 with
+   `handoff: true` when `CONVEYOR2_PIPELINE=1`; the skill ends the session.
+2. **`mcp/pipeline.js`** (no model in the loop): commit the round, `review/engine.js run`, `route()` the
+   blockers (source finding / failing goal test → implementer; test finding / missing, unrun, rejected or
+   base-green proof → test author), one `claude -p --json-schema` per agent with the engine plugin (hooks) and
+   `CONVEYOR2_RUN_DIR`, then SUITE run directly and `classify-red.js`. Writes `pipeline.json`.
+3. **SHIP session** (skill section "Pipeline: SHIP session"): step 11, or 10 then 11 for `needs_help`.
+
+Every child (session, engine, agent, suite) is the launcher's `current`, so the STOP file and the hard
+timeout still end it. A usage limit met by a fix agent ends the run as `interrupted` / `usage_limit` like a
+session's. A resumed run at REVIEW or SUITE hands over the same way.
+
+Review engine, round order: targeted tests (harness, `stages.test.filter`) → verifier (only what the harness
+could not run) → base check (harness) → auditor (cached by claim + test files) → code review. A red targeted
+test skips everything after it; the round's code review is owed until one runs (`ledger.code_reviewed`).
+
 ## Classify (deterministic first)
 
 `classify.js` reads `ticket.txt` (the summary and Description; comments aren't counted) and sorts

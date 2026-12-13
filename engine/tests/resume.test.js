@@ -70,7 +70,7 @@ console.log('\nfingerprints and config hash');
 
 console.log('\nagent models');
 {
-  check(JSON.stringify(cfg.agents.models) === JSON.stringify({ run: 'sonnet', classify: 'haiku', planner: 'opus', plan_reviewer: 'sonnet', reviewer: 'opus', implementer: 'sonnet', test_author: 'sonnet' }),
+  check(JSON.stringify(cfg.agents.models) === JSON.stringify({ run: 'sonnet', classify: 'haiku', planner: 'opus', plan_reviewer: 'sonnet', reviewer: 'opus', verifier: 'sonnet', auditor: 'sonnet', implementer: 'sonnet', test_author: 'sonnet' }),
     'defaults: run sonnet, planner opus, plan reviewer sonnet, classify haiku', JSON.stringify(cfg.agents.models));
   const o = config.withDefaults({ agents: { models: { planner: 'sonnet' } } }, repo);
   check(o.agents.models.planner === 'sonnet' && o.agents.models.plan_reviewer === 'sonnet' && o.agents.models.reviewer === 'opus', 'a project overrides one agent and keeps the rest');

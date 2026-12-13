@@ -49,9 +49,14 @@ const addDirs = [runDir, slotsRoot].filter(Boolean);
 for (const d of addDirs) fs.mkdirSync(d, { recursive: true });
 
 // The review engine runs its own claude -p calls: agents.models.reviewer is its model (and the verifier's).
+// verifier and auditor have their own (smaller) models; stages.test.filter lets the engine run named tests itself.
 function reviewModels(c) {
-  const m = c.agents && c.agents.models && c.agents.models.reviewer;
-  return m ? { CONVEYOR_REVIEW_MODEL: m, CONVEYOR_VERIFY_MODEL: m } : {};
+  const m = (c.agents && c.agents.models) || {};
+  const f = c.stages && c.stages.test && c.stages.test.filter;
+  return Object.fromEntries(Object.entries({
+    CONVEYOR_REVIEW_MODEL: m.reviewer, CONVEYOR_VERIFY_MODEL: m.verifier || m.reviewer,
+    CONVEYOR_AUDIT_MODEL: m.auditor || m.verifier || m.reviewer, CONVEYOR_REVIEW_TEST_FILTER: f,
+  }).filter(([, v]) => v));
 }
 
 // Only the MCP servers and plugins the run needs, and no auto-memory (lean.js).
@@ -60,14 +65,20 @@ try { lean = require('./lean').plan(cfg, { repo: run.repo, runDir }); }
 catch (e) { lean = { args: [], env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' }, files: [], notes: [`could not prepare the lean run (${e.message}); loading everything`] }; }
 
 const runModel = cfg.agents && cfg.agents.models && cfg.agents.models.run;
-const claudeArgs = ['--plugin-dir', run.engine, ...(runModel ? ['--model', runModel] : []), ...lean.args];
-for (const d of addDirs) claudeArgs.push('--add-dir', d);
+// What every Claude of this run starts with: the engine (its guardrail hooks) and the lean set.
+// Pipeline agents add their own --model.
+const baseArgs = ['--plugin-dir', run.engine, ...lean.args];
+for (const d of addDirs) baseArgs.push('--add-dir', d);
 // stream-json so claude.log shows each action as it happens, not only the final
 // answer when the session ends.
-claudeArgs.push('--permission-mode', 'bypassPermissions', '--output-format', 'stream-json', '--verbose', '-p', PROMPT);
-
-// CONVEYOR2_CLAUDE may point at a .js stand-in (tests) or a .cmd shim.
-const { cmd, args, shell } = require('./runs').claudeCommand(run.claude, claudeArgs);
+const sessionArgs = prompt => [...baseArgs, ...(runModel ? ['--model', runModel] : []),
+  '--permission-mode', 'bypassPermissions', '--output-format', 'stream-json', '--verbose', '-p', prompt];
+// runner.pipeline: the session hands over at REVIEW (journal.js exits 5), REVIEW and SUITE run in
+// code (pipeline.js), then a second session does SHIP. DECISIONS.md, "The pipeline runner".
+const PIPELINE = !!(cfg.runner && cfg.runner.pipeline);
+const SHIP_PROMPT = `Run the Conveyor 2 task in the run dir (${runDir}) using the conveyor2 run skill, from its ` +
+  '"Pipeline: SHIP session" section: REVIEW and SUITE were done in code and pipeline.json holds the result. ' +
+  'Do the launch check, then only step 11 (or step 10 then 11 when pipeline.json says needs_help), and record the outcome.';
 
 // Tools installed after this process started (e.g. glab via winget) are not on
 // the inherited PATH; put the folders where they were found in front of it.
@@ -106,22 +117,52 @@ const ticketDirect = (step, status) => {
 // This launcher is detached and has no console. stderr goes to the log (an
 // inherited handle), so Claude gets a hidden console of its own and the MCP
 // servers it starts share it: no terminal window per server (hiddenConsole).
-const child = spawn(cmd, args, hiddenConsole({
-  cwd: run.repo, shell, stdio: ['ignore', 'pipe', log],
-  // In print mode Claude Code stops background work (e.g. a subagent dispatched
-  // in the background) 10 minutes after the last turn, which killed runs mid-
-  // IMPLEMENT. Wait as long as the run may last; the hard timeout below still ends it.
-  env: { ...process.env, PATH: runPath, CONVEYOR2_RUN_DIR: runDir, MSYS_NO_PATHCONV: '1', CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: String(limitMin * 60000), ...reviewModels(cfg), ...lean.env },
-}));
-update({ claude_pid: child.pid });
+// In print mode Claude Code stops background work (e.g. a subagent dispatched
+// in the background) 10 minutes after the last turn, which killed runs mid-
+// IMPLEMENT. Wait as long as the run may last; the hard timeout below still ends it.
+const childEnv = { ...process.env, PATH: runPath, CONVEYOR2_RUN_DIR: runDir, MSYS_NO_PATHCONV: '1', CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: String(limitMin * 60000), ...reviewModels(cfg), ...lean.env, ...(PIPELINE ? { CONVEYOR2_PIPELINE: '1' } : {}) };
 
 // Raw events go to claude.jsonl; one readable line per action goes to claude.log.
 const raw = fs.openSync(path.join(runDir, 'claude.jsonl'), 'a');
 // The last events are kept in memory to recognise a usage limit when Claude stops.
 let recent = [];
 const fmt = createFormatter(s => fs.writeSync(log, s), s => { fs.writeSync(raw, s); recent.push(s); if (recent.length > 40) recent = recent.slice(-40); });
-child.stdout.setEncoding('utf8');
-child.stdout.on('data', d => fmt.feed(d));
+
+// The child working right now (a session, the review engine, a fix agent, the suite):
+// what the STOP file and the hard timeout end.
+let current = null;
+const killCurrent = () => {
+  if (!current || current.exitCode !== null) return;
+  if (IS_WIN) spawnSync('taskkill', ['/PID', String(current.pid), '/T', '/F'], hiddenConsole({}));
+  else try { current.kill('SIGTERM'); } catch { }
+};
+
+// One Claude session; resolves with its exit code (or the spawn error).
+function session(prompt) {
+  return new Promise(resolve => {
+    // CONVEYOR2_CLAUDE may point at a .js stand-in (tests) or a .cmd shim.
+    const { cmd, args, shell } = require('./runs').claudeCommand(run.claude, sessionArgs(prompt));
+    let child;
+    try { child = spawn(cmd, args, hiddenConsole({ cwd: run.repo, shell, stdio: ['ignore', 'pipe', log], env: childEnv })); }
+    catch (e) { fs.writeSync(log, `\n[launcher] could not start claude: ${e.message}\n`); return resolve({ code: null, err: e }); }
+    current = child;
+    update({ claude_pid: child.pid });
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', d => fmt.feed(d));
+    let settled = false;
+    child.on('error', e => { if (settled) return; settled = true; fs.writeSync(log, `\n[launcher] could not start claude: ${e.message}\n`); resolve({ code: null, err: e }); });
+    // On exit, let stdout drain so the last lines are logged, but don't wait on it
+    // forever: a leftover grandchild can hold the pipe open after Claude is gone.
+    let stdoutEnded = false;
+    child.stdout.on('end', () => { stdoutEnded = true; });
+    child.on('exit', code => {
+      const done = () => { if (settled) return; settled = true; fmt.end(); resolve({ code, err: null }); };
+      if (stdoutEnded) return done();
+      const t = setTimeout(done, 5000);
+      child.stdout.once('end', () => { clearTimeout(t); done(); });
+    });
+  });
+}
 
 // The STOP file, enforced: once it appears the run gets a short grace period to
 // end itself (journal.js already refuses the next stage, the guards refuse push,
@@ -138,8 +179,7 @@ const stopWatch = setInterval(() => {
     if (finished) return;
     stopKilled = true;
     fs.writeSync(log, '\n[launcher] stopping the run (STOP file)\n');
-    if (IS_WIN) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], hiddenConsole({}));
-    else try { child.kill('SIGTERM'); } catch { }
+    killCurrent();
   }, STOP_GRACE_MS).unref();
 }, Number(process.env.CONVEYOR2_STOP_POLL_MS) || 3000);
 
@@ -147,21 +187,34 @@ let timedOut = false;
 const timer = setTimeout(() => {
   timedOut = true;
   fs.writeSync(log, `\n[launcher] hard timeout after ${limitMin} minutes; stopping the run\n`);
-  if (IS_WIN) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], hiddenConsole({}));
-  else try { child.kill('SIGTERM'); } catch { }
+  killCurrent();
 }, limitMin * 60000);
 
-child.on('error', e => { fs.writeSync(log, `\n[launcher] could not start claude: ${e.message}\n`); finish(null, e); });
-// On exit, let stdout drain so the last lines are logged, but don't wait on it
-// forever: a leftover grandchild can hold the pipe open after Claude is gone.
-let stdoutEnded = false;
-child.stdout.on('end', () => { stdoutEnded = true; });
-child.on('exit', code => {
-  const done = () => { fmt.end(); finish(code, null); };
-  if (stdoutEnded) return done();
-  const t = setTimeout(done, 5000);
-  child.stdout.once('end', () => { clearTimeout(t); done(); });
-});
+// A usage limit met by a pipeline agent (a session's own is read from `recent`).
+let pipelineLimit = null;
+
+// session → (pipeline: REVIEW ⇄ fix + SUITE in code → SHIP session)
+async function main() {
+  let r = await session(PROMPT);
+  if (r.err || !PIPELINE || timedOut || stopKilled) return finish(r.code, r.err);
+  const j = readJson(path.join(runDir, 'journal.json'), {});
+  if (j.outcome || !j.handoff) return finish(r.code, null);
+  fs.writeSync(log, `\n[launcher] pipeline: ${j.handoff.at} runs in code\n`);
+  const res = await require('./pipeline').reviewAndSuite({
+    runDir, cfg, engineDir: run.engine, claude: run.claude, env: childEnv, baseArgs, key: run.key,
+    onChild: c => { current = c; },
+    onAgentData: d => fmt.feed(d),
+    log: t => fs.writeSync(log, t),
+    stopped: () => !!(stopSeen || stopLib.stopped(cfg)) || timedOut,
+    detectLimit: text => require('./usage-limit').detect(text),
+  });
+  fs.writeSync(log, `\n[launcher] pipeline: ${res.status}${res.reason ? ` (${res.reason})` : ''}\n`);
+  if (res.status === 'usage_limit') { pipelineLimit = res.limit; return finish(null, null); }
+  if (res.status === 'stopped' || timedOut || stopSeen) return finish(null, null);
+  r = await session(SHIP_PROMPT);
+  return finish(r.code, r.err);
+}
+main().catch(e => { fs.writeSync(log, `\n[launcher] ${e.stack || e.message}\n`); finish(null, e); });
 
 let finished = false;
 function finish(code, err) {
@@ -175,7 +228,7 @@ function finish(code, err) {
   let outcome = j.outcome || null;
   // Stopped by a usage/rate limit: interrupted, with the time it resets, so the
   // MCP server resumes it from its last completed stage after that (runs.autoResume).
-  const limit = !outcome && !err && !timedOut ? require('./usage-limit').detect(recent.join('')) : null;
+  const limit = !outcome && !err && !timedOut ? (pipelineLimit || require('./usage-limit').detect(recent.join(''))) : null;
   if (limit) {
     outcome = {
       status: 'interrupted', reason: 'usage_limit', retry_after: limit.retry_after, limit_message: limit.message,

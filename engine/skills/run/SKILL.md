@@ -389,6 +389,37 @@ node "$E/skills/run/lib/journal.js" set review.start_sha "$(git -C "$SLOT" rev-p
 `proof.type: "test"` for every behavioural goal; `code` only for what no test
 can observe. Then `journal.js checkpoint GOALS`.
 
+## Pipeline runs (`CONVEYOR2_PIPELINE=1`, from `runner.pipeline: true`)
+
+REVIEW ⇄ fix and SUITE run **in code** (the launcher's `pipeline.js`), not in this
+session. What changes for you:
+
+- **Handoff.** `journal.js checkpoint GOALS` (or `set stage REVIEW`/`SUITE`, e.g. on
+  a resume) exits **5** and prints `handoff: true`. Then record nothing more, no
+  outcome, and end the session at once. The launcher carries on.
+- **Keep for the second session.** A new session ships the PR, so what you would
+  otherwise keep in mind goes to files: the plan reviewer's `scope_concerns` to
+  `$CONVEYOR2_RUN_DIR/scope-concerns.json` (step 5), every implementer's
+  `notes_for_reviewer` appended to `$CONVEYOR2_RUN_DIR/notes.json` (step 6), both
+  JSON arrays.
+
+### Pipeline: SHIP session
+
+Started when the prompt names this section. REVIEW and SUITE are done;
+`$CONVEYOR2_RUN_DIR/pipeline.json` says how they ended:
+`{ "status": "green" | "needs_help", "reason", "review": "review-rN.json", "suite_tail", "notes_for_reviewer" }`.
+
+1. Step 0's launch check only (`session-check.js`); skip preflight, the task, classify,
+   claim, plan, implement, tests, goals. The slot is the journal's `workspace.path`;
+   `cd` there.
+2. `green`: step 11. `needs_help`: step 10 (its reason and `suite_tail`, redacted,
+   lead the body), then step 11 as a draft.
+3. In the PR body, `review-rN.json` is pipeline.json's `review`; the notes for the
+   reviewer are `notes.json` plus pipeline.json's `notes_for_reviewer`; the scope
+   concerns are `scope-concerns.json`.
+4. Record the outcome as usual. Never go back to an earlier stage: if something
+   is wrong, record `needs_help` with what and why.
+
 ## 8. Review ⇄ fix (budget: `stages.review.max_fix_loops`, shared with step 9)
 
 Each round:

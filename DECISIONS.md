@@ -572,3 +572,19 @@ the run session read whole review reports and test output into its own context.
   gives one item in full; the skill says never to cat the report or review JSON.
   `pr-sections.js --review` renders "What was proven" (ledger table and
   least_confident) for the PR body, so the report is not read for that either.
+
+## The pipeline runner (2026-12-13)
+
+- ✅ **REVIEW ⇄ fix and SUITE move to code first** (docs/PIPELINE-DESIGN.md, migration steps 1-2): that is where the run
+  session's context grew most, and every branch there was already a rule on an exit code or a file path. Opt-in
+  (`runner.pipeline`, default false) until it has run on real tickets; then flip the default.
+- ✅ **Handoff, not a rewrite of the skill.** The session still does everything up to GOALS and, in a second session, SHIP
+  (GitLab MCP, Jira comments). `journal.js` exit 5 is the handoff, the same mechanism as the STOP file's exit 4.
+- ✅ **Fix agents keep the guardrails**: `--plugin-dir <engine>` and `CONVEYOR2_RUN_DIR`, bypassPermissions, as the session.
+  They get their `.md` body as `--append-system-prompt` and a JSON schema, and only their own blockers.
+- ✅ **SUITE in code is observed directly**, so the record-test hook's cross-check is not needed there.
+- ✅ **What the second session needs is in files**: `pipeline.json`, `notes.json`, `scope-concerns.json`.
+- ✅ **Base check runs in the slot, not a fresh worktree**: the slot has vendor/ and node_modules/; a worktree at base does
+  not. It needs a clean tree and puts it back with `reset --hard` to the head it started from.
+- ❓ Next (design steps 3-5): SHIP in code, then PREFLIGHT/TASK/CLASSIFY/CLAIM, then PLAN/IMPLEMENT/TESTS as calls.
+

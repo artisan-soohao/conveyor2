@@ -199,6 +199,34 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
       'run.mcp_servers that is not a list is a config problem');
   }
 
+  console.log('\nrunner.pipeline: REVIEW and SUITE in code, then a SHIP session');
+  {
+    const cfgPath = path.join(repo, '.conveyor', 'config.yml');
+    const before = fs.readFileSync(cfgPath, 'utf8');
+    fs.writeFileSync(cfgPath, before.replace(/command: npm test/, 'command: "node -e 0"') + '\nrunner:\n  pipeline: true\n');
+    const scriptP = path.join(tmp, 'pipe-review.json');
+    fs.writeFileSync(scriptP, JSON.stringify({ verifier: { bash: [{ command: 'node --test --test-name-pattern=test_x', output: '# pass 1\n# fail 0' }],
+      out: { items: [{ id: 'G1', status: 'proven', evidence: 'ran', test_ref: 'test_x' }] } }, auditor: { out: { audits: [{ id: 'G1', verdict: 'accept', reason: 'ok' }] } } }));
+    const saved = { ...process.env };
+    Object.assign(process.env, env, { CONVEYOR_REVIEW_CLAUDE: path.join(__dirname, '..', '..', 'engine', 'review', 'test', 'fake-claude.js'), FAKE_CLAUDE_SCRIPT: scriptP });
+    const runsm = require('../runs');
+    const st = runsm.start({ repo, task: 'add a pipeline file' });
+    const dp = await waitDone(st.id);
+    process.env = saved;
+    fs.writeFileSync(cfgPath, before);
+    const dirP = path.join(HOME, 'runs', fs.readdirSync(path.join(HOME, 'runs')).filter(x => x !== 'tickets')[0], st.id);
+    const rd = f => { try { return JSON.parse(fs.readFileSync(path.join(dirP, f), 'utf8')); } catch { return null; } };
+    check(dp && dp.outcome && dp.outcome.status === 'pr_opened', 'a pipeline run reaches a PR', JSON.stringify(dp && dp.outcome));
+    check((rd('fake-handoff.json') || {}).exit === 5, 'the session handed over at GOALS (journal.js exit 5)', JSON.stringify(rd('fake-handoff.json')));
+    const jp = rd('journal.json') || {};
+    check(jp.checkpoints && jp.checkpoints.REVIEW && jp.checkpoints.REVIEW.by === 'pipeline' && jp.checkpoints.SUITE && jp.checkpoints.SUITE.by === 'pipeline', 'REVIEW and SUITE were checkpointed by the pipeline', JSON.stringify(jp.checkpoints));
+    const ship = rd('fake-ship.json') || {};
+    check(ship.pipeline && ship.pipeline.status === 'green' && ship.pipeline.review === 'review-r1.json', 'the SHIP session got pipeline.json (green, its review file)', JSON.stringify(ship.pipeline));
+    const logP = fs.readFileSync(path.join(dirP, 'claude.log'), 'utf8');
+    check(/\[launcher\] pipeline: REVIEW runs in code/.test(logP) && /\[launcher\] pipeline: green/.test(logP), 'claude.log shows the handover and the pipeline result', logP.slice(-1500));
+    check(dp && dp.slot_released === true, 'the slot is freed after the pushed PR', dp && dp.slot_note);
+  }
+
   console.log('\nthe launcher reads the Jira ticket itself, with no model');
   {
     const cfgPath = path.join(repo, '.conveyor', 'config.yml');

@@ -133,6 +133,24 @@ function durableTicketPath(ticketKey, cfg) {
  * the command exits 4, which the skill treats as "exit now".
  */
 const EXIT_STOPPED = 4;
+/*
+ * runner.pipeline: REVIEW and SUITE run in code (mcp/pipeline.js), not in the run session.
+ * The session entering one of them is told to end now (exit 5); the launcher carries on.
+ * The runner itself sets CONVEYOR2_PIPELINE_RUNNER and is never stopped here.
+ */
+const PIPELINE_STAGES = ['REVIEW', 'SUITE'];
+function handoffIfPipeline(stage, extra = {}) {
+  if (process.env.CONVEYOR2_PIPELINE !== '1' || process.env.CONVEYOR2_PIPELINE_RUNNER === '1') return;
+  if (!PIPELINE_STAGES.includes(String(stage).toUpperCase())) return;
+  const j = readEphemeral();
+  j.stage = String(stage).toUpperCase();
+  j.handoff = { at: j.stage, by: 'pipeline', when: new Date().toISOString() };
+  writeEphemeral(j);
+  process.stdout.write(JSON.stringify({ ok: true, handoff: true, stage: j.stage, ...extra,
+    message: `Pipeline handoff: ${j.stage} runs in code after this session. Record nothing else (no outcome) and end the session now.` }, null, 2) + '\n');
+  process.exit(5);
+}
+
 function stoppedNow() { return stop.stopped(readJson(path.join(runDir, 'resolved-config.json'), null)); }
 function haltForStop(s, stage, extra = {}) {
   const j = readEphemeral();
@@ -175,6 +193,7 @@ switch (cmd) {
     let value;
     try { value = JSON.parse(rawVal); } catch (e) { value = rawVal; }
     if (dotted === 'stage') { const s = stoppedNow(); if (s) haltForStop(s, String(value)); }
+    if (dotted === 'stage') handoffIfPipeline(String(value));
     const j = readEphemeral();
     setPath(j, dotted, value);
     writeEphemeral(j);
@@ -276,6 +295,7 @@ switch (cmd) {
     // (PLAN_GATE, NEEDS_HELP, going back to a stage).
     const nextStage = resume.STAGES[resume.STAGES.indexOf(stage) + 1] || null;
     if (nextStage) { j.stage = nextStage; writeEphemeral(j); }
+    if (nextStage) handoffIfPipeline(nextStage, { checkpointed: stage });
     process.stdout.write(JSON.stringify({ ok: true, stage, next_stage: nextStage, checkpoint: j.checkpoints[stage] }, null, 2) + '\n');
     break;
   }
