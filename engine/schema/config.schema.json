@@ -136,8 +136,12 @@
             },
             "setup": { "type": "array", "items": { "type": "string" },
               "description": "Run in a slot when it is created, after a failed setup, or when a lockfile changes." },
+            "stack": { "type": ["string", "null"], "default": null,
+              "description": "A stack (~/.conveyor2/stacks/<name>.yml, or self) whose repos' local databases are migrated to their base branch before every claim, in the stack's order, from worktrees of their own. Projects that share databases name the same stack." },
+            "stack_migrate": { "type": ["array", "null"], "items": { "type": "string" }, "default": null,
+              "description": "For stack: self only: the commands that migrate this project's local databases (default php artisan migrate --force --no-interaction)." },
             "prepare": { "type": "array", "items": { "type": "string" }, "default": [],
-              "description": "Run in the slot on every claim, after the task's branch is checked out and setup is done: state that follows the branch, not the lockfile, e.g. create the slot's databases if missing and migrate them (php artisan migrate --force). {n}, {slot}, {project}, {task}, {task_lower} and {branch} are filled in. A failure ends the run as env_failed; the slot keeps its setup." },
+              "description": "Run in the slot on every claim, after the task's branch is checked out and setup is done: state that follows the branch, not the lockfile, e.g. create the slot's databases if missing and migrate them (php artisan migrate --force). {n}, {slot}, {project}, {task}, {task_lower}, {branch} and {engine} (Conveyor's engine folder, for {engine}/bin/laravel/sync-schema.php and require-tables.php) are filled in. A failure ends the run as env_failed; the slot keeps its setup." },
             "lockfiles": { "type": "array", "items": { "type": "string" } }
           }
         },

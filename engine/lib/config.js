@@ -55,7 +55,7 @@ function withDefaults(c, repo) {
 
   const ws = out.workspace = { provider: 'slots', ...(out.workspace || {}) };
   if (ws.provider === 'slots') {
-    ws.slots = { count: 3, copy: [], setup: [], prepare: [], lockfiles: [], ...(ws.slots || {}) };
+    ws.slots = { count: 3, copy: [], setup: [], prepare: [], lockfiles: [], stack: null, stack_migrate: null, ...(ws.slots || {}) };
     ws.slots.root = expand(ws.slots.root || path.join(home(), 'slots', project));
   }
 
@@ -87,6 +87,9 @@ function problems(c) {
   const ws = c.workspace;
   if (!['slots', 'script'].includes(ws.provider)) p.push(`workspace.provider must be slots or script, not "${ws.provider}"`);
   if (ws.provider === 'slots' && !(ws.slots.count >= 1 && ws.slots.count <= 10)) p.push('workspace.slots.count must be 1-10');
+  if (ws.provider === 'slots' && ws.slots.stack) {
+    try { require('./stack').load(ws.slots.stack, c); } catch (e) { p.push(`workspace.slots.stack: ${e.message}`); }
+  }
   if (ws.provider === 'script' && !(ws.script && ws.script.claim && ws.script.release)) p.push('workspace.script needs claim and release commands');
   if (!['none', 'jira'].includes(c.tracker.provider)) p.push('tracker.provider must be none or jira');
   if (c.scm && c.scm.pr && c.scm.pr.target && c.scm.protected.indexOf(c.scm.pr.target) < 0) {

@@ -597,3 +597,14 @@ the run session read whole review reports and test output into its own context.
 - ❓ Each project still has to write its prepare script (create DB if missing, migrate; admin-tealive also needs the
   `user_tealive` schema it reads).
 
+## Stacks: local databases follow the base branch (2026-12-14)
+
+- ✅ Running another repo's migrations from inside a slot failed (that repo's config, packages and order are not
+  there), and copying the structure of stale local databases failed on branch migrations that build on newer
+  tables. The local databases must follow the base branch, migrated by each owning repo, in dependency order.
+- ✅ A stack file on the machine, not in any repo: which repos share databases is a fact about this machine's
+  setup. Sync runs from dedicated worktrees so it never moves your checkouts or a ticket's slot (doing it in a
+  slot broke a test run in progress). Skipped when no base moved; never edits data (a migration blocked by bad
+  local data is env_failed for a person to fix).
+- ✅ Slot DBs are rebuilt on every claim (slots are reused across tickets; another branch's tables must not linger).
+

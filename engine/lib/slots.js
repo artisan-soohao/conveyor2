@@ -14,6 +14,8 @@
  * out: what depends on the branch, not the lockfile (e.g. create the slot's
  * databases if missing and migrate them to the branch). A failing prepare frees
  * the slot but keeps its setup and the task's branch, so a retry starts there.
+ * workspace.slots.stack names a stack (engine/lib/stack.js) whose shared local databases are
+ * migrated to their base branch before prepare runs; {engine} in prepare is this engine's folder.
  *
  * workspace.provider: script hands all of this to a project's own pool
  * script instead (claim must print the slot path as its last line).
@@ -35,6 +37,9 @@ const fs = require('fs');
 const path = require('path');
 const { readJson, writeJson, sh, git, withLock, fill, hashFiles } = require('./common');
 const config = require('./config');
+const stack = require('./stack');
+
+const ENGINE_DIR = path.resolve(__dirname, '..');
 
 const SETUP_TIMEOUT = 30 * 60 * 1000;
 const PREPARE_TIMEOUT = 15 * 60 * 1000;
@@ -150,8 +155,11 @@ function claimBuiltin(cfg, { task, branch, runDir }) {
       writeJson(stateFile(root), st);
     });
 
+    // A stack: first bring the shared local databases to the stack's base (a no-op unless a base moved).
+    const stackRun = s.stack ? stack.sync(s.stack, cfg) : null;
+
     // Every claim: bring branch-dependent state (databases, caches) to this branch.
-    const pv = { ...vars(cfg, picked.name), task, task_lower: String(task).toLowerCase(), branch };
+    const pv = { ...vars(cfg, picked.name), task, task_lower: String(task).toLowerCase(), branch, engine: ENGINE_DIR.replace(/\\/g, '/') };
     for (const cmd of s.prepare || []) {
       const r = sh(fill(cmd, pv), { cwd: slotPath, timeout: PREPARE_TIMEOUT });
       if (r.status !== 0) {
@@ -160,7 +168,7 @@ function claimBuiltin(cfg, { task, branch, runDir }) {
         throw e;
       }
     }
-    return { ok: true, slot: picked.name, path: slotPath, branch, created, setup_ran: setupRan, prepared: (s.prepare || []).length, adopted_work: adopted };
+    return { ok: true, slot: picked.name, path: slotPath, branch, created, setup_ran: setupRan, prepared: (s.prepare || []).length, stack: stackRun, adopted_work: adopted };
   } catch (e) {
     // Leave nothing half-claimed: free it, and force setup to run again next time.
     withLock(root, () => {
@@ -168,7 +176,7 @@ function claimBuiltin(cfg, { task, branch, runDir }) {
       const cur = st.slots[picked.name] || {};
       // A failed prepare leaves the installed dependencies valid (no setup again) and the task's
       // branch resumable; anything earlier forces setup to run again.
-      st.slots[picked.name] = e.code === 'PREPARE_FAILED'
+      st.slots[picked.name] = ['PREPARE_FAILED', 'STACK_FAILED'].includes(e.code)
         ? { status: 'free', setup_ok: cur.setup_ok, lock_hash: cur.lock_hash, resumable: true, branch: cur.branch, last_task: task, last_error: e.message.slice(0, 600) }
         : { status: 'free', setup_ok: false, last_error: e.message.slice(0, 600) };
       writeJson(stateFile(root), st);

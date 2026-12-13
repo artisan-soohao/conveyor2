@@ -118,7 +118,14 @@ lazily up to `workspace.slots.count` and then reused. `copy` files are copied in
 built. `setup` commands run on creation and again when a lockfile changes. `prepare` commands run on
 every claim, after the task branch is checked out (branch-dependent state: create the slot's databases if
 missing, migrate them). A failed `prepare` frees the slot as `env_failed` but keeps `setup_ok`, so the next
-claim does not reinstall. A slot is freed when
+claim does not reinstall.
+
+`workspace.slots.stack` names a stack (`engine/lib/stack.js`, `~/.conveyor2/stacks/<name>.yml`): repos that share
+local databases. Before `prepare`, every claim syncs it: fetch each repo's base; if one moved, run each repo's
+migrate in stack order from its own worktree in `~/.conveyor2/stacks/<name>/`, with the checkout's `.env`. One sync
+at a time (lock); a failure is `STACK_FAILED` and handled like a failed `prepare`. Typical Laravel prepare after it:
+`{engine}/bin/laravel/sync-schema.php` (rebuild the slot DBs from the local DBs' structure), `php artisan migrate`
+(only what the branch adds), `{engine}/bin/laravel/require-tables.php` (fail fast). A slot is freed when
 its PR is open or when the run stopped before writing code. A crashed run keeps its slot, and the
 next claim for the same ticket adopts it. Uncommitted work becomes a
 `conveyor: <KEY> checkpoint` commit, and unpushed commits are kept. `workspace.provider: script`

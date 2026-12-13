@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased: stacks
+
+- **Stacks** (`engine/lib/stack.js`): repos that share local databases, defined once in
+  `~/.conveyor2/stacks/<name>.yml` (base branch, repos in migration order, setup, lockfiles). A project joins with
+  `workspace.slots.stack: <name>`, or `self` for itself alone (`stack_migrate` sets its command). Before every slot
+  claim, Conveyor fetches each repo's base and, if any moved, runs every repo's migrate in order from worktrees of
+  their own under `~/.conveyor2/stacks/<name>/`, with the checkout's `.env` copied in: your local databases follow the
+  base branch, and neither your checkouts nor the ticket slots are touched. Failure ends the run `env_failed`.
+  CLI: `node engine/lib/stack.js sync|status <name>`.
+- **Laravel slot steps ship with the engine**: `{engine}/bin/laravel/sync-schema.php` rebuilds a slot's databases
+  from the local databases' structure (plus named reference tables and the migrations records; only drops
+  databases named `*_slot*`), and `{engine}/bin/laravel/require-tables.php` fails the claim when key tables are
+  missing. `{engine}` is now filled in for `prepare`.
+
 ## Unreleased: slots.prepare
 
 - **`workspace.slots.prepare`**: commands run in the slot on every claim, after the task's branch is checked out
