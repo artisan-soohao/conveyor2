@@ -108,6 +108,7 @@ function toYaml(c) {
     for (const s of c.setup) L.push(`      - ${q(s)}`);
   } else L.push('    setup: []               # commands to install dependencies in a new slot');
   L.push(`    lockfiles: ${list(c.lockfiles)}`);
+  L.push('    prepare: []             # run on every claim, on the task branch: e.g. create + migrate the slot DB');
   L.push('', 'stages:', '  plan:', `    approval: ${c.planApproval}         # auto, or gated (wait for conveyor_approve_plan); scheduled runs are always auto`);
   L.push('  implement:', '    skill: null             # a skill with your coding standards, if you have one');
   L.push('  review:', '    skill: null             # a skill with your review standards, if you have one', '    max_fix_loops: 2');

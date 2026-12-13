@@ -588,3 +588,12 @@ the run session read whole review reports and test output into its own context.
   not. It needs a clean tree and puts it back with `reset --hard` to the head it started from.
 - ❓ Next (design steps 3-5): SHIP in code, then PREFLIGHT/TASK/CLASSIFY/CLAIM, then PLAN/IMPLEMENT/TESTS as calls.
 
+## Slot databases follow the branch: slots.prepare (2026-12-13)
+
+- ✅ TM-1598/1599/1600 all ended `needs_help` because the slots' own databases (`slots.env.set`) were never created
+  or migrated: missing tables, a suite that could not boot, and an agent that gated its DB tests behind a made-up
+  env flag. `setup` is keyed to lockfiles; migrations are keyed to the branch, so they need a step per claim.
+- ✅ `prepare` runs after `setup`, on the task branch, every claim. Failure = `env_failed`, slot freed, setup kept.
+- ❓ Each project still has to write its prepare script (create DB if missing, migrate; admin-tealive also needs the
+  `user_tealive` schema it reads).
+

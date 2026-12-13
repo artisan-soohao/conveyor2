@@ -78,6 +78,7 @@ workspace:
     copy: [.env]                  # copied from your checkout into each slot
     setup: ["composer install"]   # run when a slot is built or a lockfile changes
     lockfiles: [composer.lock]
+    prepare: ["php artisan migrate --force"]   # every claim, on the task branch (slot DB up to date)
 
 stages:
   plan:

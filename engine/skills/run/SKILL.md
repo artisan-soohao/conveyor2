@@ -564,3 +564,9 @@ in markdown) on V2. Use whichever this session's Jira server offers.
   is `plan_rejected` naming the key.
 - Stop for a judgment call. Decide it, record it, carry on ("Decide, don't ask").
 - Ask a question. Nobody is there: decide it and record the decision.
+- Make tests pass by not running them. No new env flags, `markTestSkipped`, or
+  `if (!Schema::hasTable(...)) return` guards that turn a broken test database
+  into a skip. A missing table, schema or connection in the slot is the
+  environment, not the task: before code exists end `env_failed` naming the
+  missing tables; after, a draft PR (`needs_help`) whose first line says the
+  slot DB lacks them (fix: the project's `workspace.slots.prepare`).

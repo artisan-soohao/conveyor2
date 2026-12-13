@@ -107,6 +107,27 @@ let err = null; try { slots.claim(bad, { task: 'T-6', branch: 'conveyor/t-6' });
 const st = slots.status(cfg);
 check(err && /exit/.test(err.message) && st.slots.every(s => s.status === 'free'), 'setup failure is reported and leaves no slot claimed');
 
+console.log('\nprepare runs on every claim');
+{
+  const pc = JSON.parse(JSON.stringify(cfg));
+  pc.workspace.slots.prepare = ['echo "{slot} {task} {task_lower} {branch} $(git rev-parse --abbrev-ref HEAD)" >> prepared.txt'];
+  const p1 = slots.claim(pc, { task: 'T-7', branch: 'conveyor/t-7' });
+  const line = () => fs.readFileSync(path.join(p1.path, 'prepared.txt'), 'utf8').trim().split('\n');
+  check(p1.prepared === 1 && line().length === 1 && line()[0] === `${p1.slot} T-7 t-7 conveyor/t-7 conveyor/t-7`, 'prepare runs after checkout, on the task branch, with its vars filled in', line().join(' | '));
+  const p2 = slots.claim(pc, { task: 'T-7', branch: 'conveyor/t-7' });
+  check(p2.slot === p1.slot && !p2.setup_ran && line().length === 2, 'and again on the next claim, even with no setup to run', line().join(' | '));
+  slots.release(pc, p1.slot);
+  const pf = JSON.parse(JSON.stringify(pc)); pf.workspace.slots.prepare = ['echo migrate failed >&2; exit 3'];
+  let perr = null; try { slots.claim(pf, { task: 'T-8', branch: 'conveyor/t-8' }); } catch (x) { perr = x; }
+  const stf = JSON.parse(fs.readFileSync(path.join(cfg.workspace.slots.root, 'state.json'), 'utf8')).slots;
+  const failed = Object.entries(stf).find(([, v]) => /prepare failed/.test(v.last_error || ''));
+  check(perr && perr.code === 'PREPARE_FAILED' && /migrate failed/.test(perr.message), 'a failing prepare is reported with its output', perr && perr.message);
+  check(failed && failed[1].status === 'free' && failed[1].setup_ok === true && failed[1].lock_hash, 'and frees the slot but keeps its setup (no reinstall next time)', JSON.stringify(failed));
+  const p3 = slots.claim(pc, { task: 'T-9', branch: 'conveyor/t-9' });
+  check(!p3.setup_ran && p3.prepared === 1, 'the next claim skips setup and prepares again', JSON.stringify(p3));
+  slots.release(pc, p3.slot);
+}
+
 console.log('\nCLI');
 const cli = spawnSync('node', [path.join(__dirname, '..', 'lib', 'slots.js'), 'status', '--repo', repo], { encoding: 'utf8', env: process.env });
 let out = null; try { out = JSON.parse(cli.stdout); } catch {}

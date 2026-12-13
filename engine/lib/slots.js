@@ -10,6 +10,10 @@
  * freed when the PR is open. Slots are created lazily, up to
  * workspace.slots.count, and reused, so dependencies are installed once per
  * slot rather than once per task (setup re-runs only when a lockfile changes).
+ * workspace.slots.prepare runs on EVERY claim, after the task's branch is checked
+ * out: what depends on the branch, not the lockfile (e.g. create the slot's
+ * databases if missing and migrate them to the branch). A failing prepare frees
+ * the slot but keeps its setup and the task's branch, so a retry starts there.
  *
  * workspace.provider: script hands all of this to a project's own pool
  * script instead (claim must print the slot path as its last line).
@@ -33,6 +37,7 @@ const { readJson, writeJson, sh, git, withLock, fill, hashFiles } = require('./c
 const config = require('./config');
 
 const SETUP_TIMEOUT = 30 * 60 * 1000;
+const PREPARE_TIMEOUT = 15 * 60 * 1000;
 
 function stateFile(root) { return path.join(root, 'state.json'); }
 function loadState(root) { return readJson(stateFile(root), { slots: {} }); }
@@ -144,12 +149,28 @@ function claimBuiltin(cfg, { task, branch, runDir }) {
       st.slots[picked.name] = { ...st.slots[picked.name], setup_ok: true, lock_hash: lockHash, resumable: true };
       writeJson(stateFile(root), st);
     });
-    return { ok: true, slot: picked.name, path: slotPath, branch, created, setup_ran: setupRan, adopted_work: adopted };
+
+    // Every claim: bring branch-dependent state (databases, caches) to this branch.
+    const pv = { ...vars(cfg, picked.name), task, task_lower: String(task).toLowerCase(), branch };
+    for (const cmd of s.prepare || []) {
+      const r = sh(fill(cmd, pv), { cwd: slotPath, timeout: PREPARE_TIMEOUT });
+      if (r.status !== 0) {
+        const e = new Error(`slot prepare failed: "${cmd}" exited ${r.status}: ${((r.stderr || '') + (r.stdout || '')).trim().slice(-600)}`);
+        e.code = 'PREPARE_FAILED';
+        throw e;
+      }
+    }
+    return { ok: true, slot: picked.name, path: slotPath, branch, created, setup_ran: setupRan, prepared: (s.prepare || []).length, adopted_work: adopted };
   } catch (e) {
     // Leave nothing half-claimed: free it, and force setup to run again next time.
     withLock(root, () => {
       const st = loadState(root);
-      st.slots[picked.name] = { status: 'free', setup_ok: false, last_error: e.message.slice(0, 600) };
+      const cur = st.slots[picked.name] || {};
+      // A failed prepare leaves the installed dependencies valid (no setup again) and the task's
+      // branch resumable; anything earlier forces setup to run again.
+      st.slots[picked.name] = e.code === 'PREPARE_FAILED'
+        ? { status: 'free', setup_ok: cur.setup_ok, lock_hash: cur.lock_hash, resumable: true, branch: cur.branch, last_task: task, last_error: e.message.slice(0, 600) }
+        : { status: 'free', setup_ok: false, last_error: e.message.slice(0, 600) };
       writeJson(stateFile(root), st);
     });
     throw e;

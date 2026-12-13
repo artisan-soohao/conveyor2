@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased: slots.prepare
+
+- **`workspace.slots.prepare`**: commands run in the slot on every claim, after the task's branch is checked out
+  (`setup` still runs only on creation or a lockfile change). For state that follows the branch: create the slot's
+  databases if missing and migrate them, so DB tests run in slots instead of being skipped or failing on missing
+  tables. `{n}`, `{slot}`, `{project}`, `{task}`, `{task_lower}`, `{branch}` are filled in. A failure ends the
+  run as `env_failed` and keeps the slot's installed dependencies.
+
 ## Unreleased: the pipeline runner (opt-in) and a cheaper review loop
 
 Design: docs/PIPELINE-DESIGN.md (migration steps 1-2 and section 5a).

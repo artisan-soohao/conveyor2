@@ -115,7 +115,10 @@ Automatic resumes:
 
 `engine/lib/slots.js`. A slot is a git worktree in `~/.conveyor2/slots/<project>/slot-N`, created
 lazily up to `workspace.slots.count` and then reused. `copy` files are copied in when the slot is
-built. `setup` commands run on creation and again when a lockfile changes. A slot is freed when
+built. `setup` commands run on creation and again when a lockfile changes. `prepare` commands run on
+every claim, after the task branch is checked out (branch-dependent state: create the slot's databases if
+missing, migrate them). A failed `prepare` frees the slot as `env_failed` but keeps `setup_ok`, so the next
+claim does not reinstall. A slot is freed when
 its PR is open or when the run stopped before writing code. A crashed run keeps its slot, and the
 next claim for the same ticket adopts it. Uncommitted work becomes a
 `conveyor: <KEY> checkpoint` commit, and unpushed commits are kept. `workspace.provider: script`
