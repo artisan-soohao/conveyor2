@@ -23,6 +23,16 @@ check "$(run r1)" 1 "claimed-but-unrun test blocks"
 check "$(node "$ENGINE" status --repo . --key agmo/kb-1 --state-dir "$T/st" | status_of G1)" unproven "G1 unproven after fake claim"
 check "$(calls auditor r1)" 0 "auditor skipped when nothing proven"
 check "$(calls reviewer r1)" 1 "first round does a code review"
+# Lean agents: no MCP servers, the run's plugin settings, no auto memory; CONVEYOR_REVIEW_LEAN=0 undoes it.
+lean_n() { grep -c "$1" "$T/r1.json.argv" 2>/dev/null; true; }
+check "$(lean_n '"--strict-mcp-config"')" "$(wc -l < "$T/r1.json.argv" | tr -d ' ')" "every review agent starts with --strict-mcp-config"
+check "$(lean_n '"auto":"1"')" "$(wc -l < "$T/r1.json.argv" | tr -d ' ')" "every review agent starts with auto memory off"
+echo l1 > l.js; git add l.js; git commit -qm l1
+check "$(CONVEYOR2_RUN_DIR=/some/run CONVEYOR_REVIEW_SETTINGS=run-settings.json FAKE_CLAUDE_SCRIPT="$T/r1.json" node "$ENGINE" run --repo . --base main --head HEAD --key agmo/kb-1x --ticket KB-1 --state-dir "$T/st" --json "$T/l.json" >"$T/l.out" 2>&1; tail -1 "$T/r1.json.argv" | node -e 'const l=JSON.parse(require("fs").readFileSync(0,"utf8"));console.log(l.argv.includes("--settings")+","+l.argv.includes("run-settings.json")+","+l.env.mem)')" "true,true,null" "the run's plugin settings are passed on and CONVEYOR2_RUN_DIR is cleared"
+echo l2 > l.js; git commit -qam l2
+CONVEYOR_REVIEW_LEAN=0 FAKE_CLAUDE_SCRIPT="$T/r1.json" node "$ENGINE" run --repo . --base main --head HEAD --key agmo/kb-1y --ticket KB-1 --state-dir "$T/st" --json "$T/l0.json" >/dev/null 2>&1
+check "$(tail -1 "$T/r1.json.argv" | grep -c 'strict-mcp-config')" 0 "CONVEYOR_REVIEW_LEAN=0 starts agents the old way"
+
 
 # 2. Fix round: test really ran and passed, but auditor rejects the proof -> still blocked, no code review.
 echo 'c' > f.js && git commit -qam two

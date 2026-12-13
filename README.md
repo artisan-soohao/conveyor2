@@ -102,6 +102,7 @@ run:
 
 agents:
   models:                         # haiku, sonnet, opus or fable
+    run: sonnet                   # the run session itself (claude --model)
     classify: haiku
     planner: opus
     plan_reviewer: sonnet

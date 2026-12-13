@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased: fewer tokens per run
+
+A look at 34 recorded run sessions and 110 review-agent calls found the review agents were the biggest
+cost: about $141 for the 110 calls (opus, ~128k tokens written to cache per call, 9 MCP servers and 70-86 tools
+loaded each time), against about $32 for the run sessions.
+
+- **The run session is pinned to a model.** `agents.models.run` (default `sonnet`) is passed to `claude -p` as `--model`.
+- **Review agents start lean.** The verifier, auditor and reviewer start with `--strict-mcp-config` (no MCP servers), the run's plugin
+  settings (`CONVEYOR_REVIEW_SETTINGS`, set by the launcher) and no auto memory. `CONVEYOR_REVIEW_LEAN=0` undoes it. The engine also
+  cleared the misspelled `CONVEYOR_RUN_DIR`; it now clears `CONVEYOR2_RUN_DIR`, so an agent can't write into the run's journal.
+- **Fewer bookkeeping turns.** `open.js` does the launch check, journal init, preflight, ticket fingerprint and rule-based classify in
+  one call. `journal.js checkpoint` moves the run into the next stage, so `set stage` is only for jumps. The run skill says so.
+
 ## 2.2.0 (2026-12-12): Atlassian MCP V2
 
 Conveyor works with Atlassian's remote MCP V2 (`https://mcp.atlassian.com/v2/mcp`) as well as V1,

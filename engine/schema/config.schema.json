@@ -46,9 +46,10 @@
       "properties": {
         "models": {
           "type": "object",
-          "description": "The model each engine agent runs on. Unset keys keep the defaults: classify haiku, planner opus, plan_reviewer sonnet, reviewer opus, implementer sonnet, test_author sonnet. Applied through the Agent tool's model parameter (reviewer: the review engine's --model). Changing these does not invalidate a stopped run's checkpoints.",
+          "description": "The model each engine agent runs on. Unset keys keep the defaults: run sonnet (the run session itself, claude --model), classify haiku, planner opus, plan_reviewer sonnet, reviewer opus, implementer sonnet, test_author sonnet. Applied through the Agent tool's model parameter (reviewer: the review engine's --model). Changing these does not invalidate a stopped run's checkpoints.",
           "additionalProperties": false,
           "properties": {
+            "run": { "enum": ["haiku", "sonnet", "opus", "fable"] },
             "classify": { "enum": ["haiku", "sonnet", "opus", "fable"] },
             "planner": { "enum": ["haiku", "sonnet", "opus", "fable"] },
             "plan_reviewer": { "enum": ["haiku", "sonnet", "opus", "fable"] },

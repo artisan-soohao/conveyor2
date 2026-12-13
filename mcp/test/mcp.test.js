@@ -149,6 +149,7 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
   check(/conveyor\/task-/.test(branches), 'the task branch is on the remote', branches);
   const argv = JSON.parse(fs.readFileSync(path.join(HOME, 'runs', fs.readdirSync(path.join(HOME, 'runs'))[0], id1, 'fake-argv.json'), 'utf8'));
   check(argv.includes('--plugin-dir') && argv.includes('bypassPermissions') && argv.includes('-p'), 'claude is started headless with the bundled engine');
+  check(argv[argv.indexOf('--model') + 1] === 'sonnet', 'the run session is pinned to agents.models.run (default sonnet) with --model', JSON.stringify(argv));
   check(argv.includes('stream-json') && argv.includes('--verbose'), 'claude is asked for stream-json so progress can be logged');
   const fenv = JSON.parse(fs.readFileSync(path.join(HOME, 'runs', fs.readdirSync(path.join(HOME, 'runs'))[0], id1, 'fake-env.json'), 'utf8'));
   check(fenv.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS === String(120 * 60000), 'claude may wait for background subagents as long as the run may last (not print mode\'s 10 minutes)', JSON.stringify(fenv));
@@ -805,8 +806,8 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     check(readJ(m1.id, 'fake-stop.json').set_stage_exit === 4, 'journal.js set stage refuses the next stage while STOP exists (exit 4)', JSON.stringify(readJ(m1.id, 'fake-stop.json')));
     check(d1 && d1.state === 'interrupted' && d1.outcome.reason === 'stopped' && /STOP file/.test(d1.outcome.summary) && !d1.slot_released,
       'the run ends interrupted / stopped and keeps its slot', JSON.stringify(d1 && d1.outcome));
-    check(readJ(m1.id, 'journal.json').stage !== 'IMPLEMENT' && Object.keys(readJ(m1.id, 'journal.json').checkpoints).join() === 'CLASSIFY,PLAN' && !onRemote(m1.branch),
-      'it never entered IMPLEMENT, kept its CLASSIFY and PLAN checkpoints, and pushed nothing', readJ(m1.id, 'journal.json').stage);
+    check(Object.keys(readJ(m1.id, 'journal.json').checkpoints).join() === 'CLASSIFY,PLAN' && !onRemote(m1.branch),
+      'it did no IMPLEMENT work (no checkpoint for it; the PLAN checkpoint already named IMPLEMENT as the next stage), kept its CLASSIFY and PLAN checkpoints, and pushed nothing', readJ(m1.id, 'journal.json').stage);
     let r = await c.call('conveyor_resume', { run_id: m1.id });
     check(r.isError && /STOP file is present/.test(r.text), 'conveyor_resume refuses while the STOP file is there', r.text);
     r = await c.call('conveyor_start', { task: 'anything new' });

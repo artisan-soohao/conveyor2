@@ -38,7 +38,8 @@
  *   node journal.js checkpoint-in <TICKET-KEY>
  *   node journal.js list-parked
  *   node journal.js ticket <file>              fingerprint the task text (summary + description)
- *   node journal.js checkpoint <STAGE> [json]  a stage is done: record it with HEAD, ticket and config prints
+ *   node journal.js checkpoint <STAGE> [json]  a stage is done: record it with HEAD, ticket and config prints and
+ *                                              move the run into the next stage (set stage is for jumps only)
  *   node journal.js resume                     continue task.json resume_of from its first stage left, or (reuse:
  *                                              "ticket") reuse the ticket's CLASSIFY and PLAN checkpoints
  *
@@ -271,7 +272,11 @@ switch (cmd) {
     if (key) { j.ticket_key = key; writeJson(durableTicketPath(key, cfg), j); writeEphemeral(j); }
     // The finished stage is recorded either way, so a resume continues from it; but no further.
     { const s = stoppedNow(); if (s) haltForStop(s, null, { checkpointed: stage }); }
-    process.stdout.write(JSON.stringify({ ok: true, stage, checkpoint: j.checkpoints[stage] }, null, 2) + '\n');
+    // A finished stage moves the run into the next one, so `set stage` is only for jumps
+    // (PLAN_GATE, NEEDS_HELP, going back to a stage).
+    const nextStage = resume.STAGES[resume.STAGES.indexOf(stage) + 1] || null;
+    if (nextStage) { j.stage = nextStage; writeEphemeral(j); }
+    process.stdout.write(JSON.stringify({ ok: true, stage, next_stage: nextStage, checkpoint: j.checkpoints[stage] }, null, 2) + '\n');
     break;
   }
 

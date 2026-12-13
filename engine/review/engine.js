@@ -36,7 +36,8 @@
  *
  * Flags win over env: CONVEYOR_REVIEW_MODEL (opus), CONVEYOR_VERIFY_MODEL (= review model),
  * CONVEYOR_REVIEW_EFFORT (medium), CONVEYOR_REVIEW_TIMEOUT (900 s per agent call),
- * CONVEYOR_REVIEW_CLAUDE (claude), CONVEYOR_REVIEW_TEST_CMD, CONVEYOR_REVIEW_TEST_CWD (.),
+ * CONVEYOR_REVIEW_CLAUDE (claude), CONVEYOR_REVIEW_LEAN (1; 0 = agents load every MCP server and plugin and auto memory),
+ * CONVEYOR_REVIEW_SETTINGS (the run's plugin settings file; the launcher sets it), CONVEYOR_REVIEW_TEST_CMD, CONVEYOR_REVIEW_TEST_CWD (.),
  * CONVEYOR_REVIEW_SKILL (none), CONVEYOR_REVIEW_STRICT (1 = SHOULD-FIX blocks).
  */
 'use strict';
@@ -61,12 +62,16 @@ function parseArgs(argv) {
 const args = parseArgs(process.argv.slice(2));
 const cmd = args._[0];
 const env = process.env;
+// Lean agents (default): no MCP servers, the run's plugin settings, no auto memory.
+// CONVEYOR_REVIEW_LEAN=0 starts them the old way (everything the user has loaded).
+const LEAN = env.CONVEYOR_REVIEW_LEAN !== '0';
 const CFG = {
   model: env.CONVEYOR_REVIEW_MODEL || 'opus',
   verifyModel: env.CONVEYOR_VERIFY_MODEL || env.CONVEYOR_REVIEW_MODEL || 'opus',
   effort: env.CONVEYOR_REVIEW_EFFORT || 'medium',
   timeoutS: parseInt(env.CONVEYOR_REVIEW_TIMEOUT || '900', 10),
   claude: env.CONVEYOR_REVIEW_CLAUDE || 'claude',
+  settings: env.CONVEYOR_REVIEW_SETTINGS || '',
   testCmd: (typeof args['test-cmd'] === 'string' && args['test-cmd']) || env.CONVEYOR_REVIEW_TEST_CMD || '',
   testCwd: (typeof args['test-cwd'] === 'string' && args['test-cwd']) || env.CONVEYOR_REVIEW_TEST_CWD || '.',
   skill: (typeof args.skill === 'string' && args.skill) || env.CONVEYOR_REVIEW_SKILL || '',
@@ -141,12 +146,14 @@ const REVIEW_SCHEMA = {
 // what the agent ACTUALLY ran, read from the stream-json transcript.
 function runAgent({ prompt, schema, model, tools, allowed, label, addDirs }) {
   const childEnv = { ...env };
-  delete childEnv.CONVEYOR_RUN_DIR; // never let a nested agent write into a Conveyor run journal
+  delete childEnv.CONVEYOR2_RUN_DIR; // never let a nested agent write into a Conveyor run journal
+  if (LEAN) childEnv.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
   const a = ['-p', '--model', model, '--effort', CFG.effort,
     '--tools', tools.join(','), '--allowedTools', ...allowed,
     '--permission-mode', 'dontAsk', '--max-turns', '60',
     '--json-schema', JSON.stringify(schema),
     '--output-format', 'stream-json', '--verbose'];
+  if (LEAN) a.push('--strict-mcp-config', ...(CFG.settings ? ['--settings', CFG.settings] : []));
   for (const d of addDirs || []) a.push('--add-dir', d);
   log(`${label}: running ${model} (${CFG.effort})...`);
   // A .js "claude" (test stub) runs under this node.

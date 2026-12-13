@@ -19,7 +19,7 @@ const APPROVALS = ['auto', 'gated'];
  * frontmatter) and, for the review engine, CONVEYOR_REVIEW_MODEL. Why these
  * defaults: DECISIONS.md, "Agent models".
  */
-const AGENT_MODELS = { classify: 'haiku', planner: 'opus', plan_reviewer: 'sonnet', reviewer: 'opus', implementer: 'sonnet', test_author: 'sonnet' };
+const AGENT_MODELS = { run: 'sonnet', classify: 'haiku', planner: 'opus', plan_reviewer: 'sonnet', reviewer: 'opus', implementer: 'sonnet', test_author: 'sonnet' };
 const MODEL_ALIASES = ['haiku', 'sonnet', 'opus', 'fable'];
 
 function repoRoot(dir) {

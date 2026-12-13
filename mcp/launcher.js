@@ -59,7 +59,8 @@ let lean;
 try { lean = require('./lean').plan(cfg, { repo: run.repo, runDir }); }
 catch (e) { lean = { args: [], env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' }, files: [], notes: [`could not prepare the lean run (${e.message}); loading everything`] }; }
 
-const claudeArgs = ['--plugin-dir', run.engine, ...lean.args];
+const runModel = cfg.agents && cfg.agents.models && cfg.agents.models.run;
+const claudeArgs = ['--plugin-dir', run.engine, ...(runModel ? ['--model', runModel] : []), ...lean.args];
 for (const d of addDirs) claudeArgs.push('--add-dir', d);
 // stream-json so claude.log shows each action as it happens, not only the final
 // answer when the session ends.

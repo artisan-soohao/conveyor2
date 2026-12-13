@@ -18,7 +18,7 @@ mcp/                 the MCP server and everything outside the run
   init.js doctor.js setup.js autoupdate.js notify.js stream-log.js
 engine/              the bundled Claude Code plugin (conveyor2)
   skills/run/        the run skill (SKILL.md) and its helpers in lib/:
-                     journal.js classify.js batches.js preflight.js pr-sections.js ...
+                     journal.js open.js classify.js batches.js preflight.js pr-sections.js ...
   agents/            classify, planner, plan-reviewer, implementer, test-author, reviewer
   hooks/             guardrails (hooks.json, lib/guard.js)
   review/            the proof-checked review engine (engine.js)
