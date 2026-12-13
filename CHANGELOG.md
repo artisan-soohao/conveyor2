@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased: the pipeline runner (opt-in) and a cheaper review loop
+
+Design: docs/PIPELINE-DESIGN.md (migration steps 1-2 and section 5a).
+
+- **`runner.pipeline: true` runs REVIEW ⇄ fix and SUITE in code** (`mcp/pipeline.js`), not in the run session. The session
+  hands over after GOALS (`journal.js` exits 5 on entering REVIEW or SUITE), the launcher runs the review engine, routes each
+  blocker to the implementer or the test author (one fresh `claude -p` per agent per round, its blockers only), runs the suite
+  itself and classifies a red, then starts a second session for SHIP from `pipeline.json`. Budget, checkpoints, STOP and the
+  hard timeout are code. Off by default.
+- **The review engine runs named tests itself.** With `stages.test.filter` (e.g. `--filter={name}`), a goal whose test is known is
+  run by the engine, not a verifier agent. A red one ends the round's checks: no verifier, audit or review is paid for.
+- **Base check.** Every fresh test proof is run with the branch's source changes undone and must fail there; one that passes on
+  base is rejected without an auditor. A crash on base counts as red only when it names a file the branch adds.
+- **Audits are reused** while a goal's claim and its test files are unchanged, and the auditor gets a diff of only those files.
+- **Smaller review models.** `agents.models.verifier` and `agents.models.auditor` (default `sonnet`); the code reviewer keeps
+  `agents.models.reviewer` (`opus`).
+
+## Unreleased: fewer tokens per run
+
+A look at 34 recorded run sessions and 110 review-agent calls found the review agents were the biggest
+cost: about $141 for the 110 calls (opus, ~128k tokens written to cache per call, 9 MCP servers and 70-86 tools
+loaded each time), against about $32 for the run sessions.
+
+- **The run session is pinned to a model.** `agents.models.run` (default `sonnet`) is passed to `claude -p` as `--model`.
+- **Review agents start lean.** The verifier, auditor and reviewer start with `--strict-mcp-config` (no MCP servers), the run's plugin
+  settings (`CONVEYOR_REVIEW_SETTINGS`, set by the launcher) and no auto memory. `CONVEYOR_REVIEW_LEAN=0` undoes it. The engine also
+  cleared the misspelled `CONVEYOR_RUN_DIR`; it now clears `CONVEYOR2_RUN_DIR`, so an agent can't write into the run's journal.
+- **Fewer bookkeeping turns.** `open.js` does the launch check, journal init, preflight, ticket fingerprint and rule-based classify in
+  one call. `journal.js checkpoint` moves the run into the next stage, so `set stage` is only for jumps. The run skill says so.
+
 ## 2.2.0 (2026-12-12): Atlassian MCP V2
 
 Conveyor works with Atlassian's remote MCP V2 (`https://mcp.atlassian.com/v2/mcp`) as well as V1,

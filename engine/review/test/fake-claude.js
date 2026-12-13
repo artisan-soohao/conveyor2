@@ -8,6 +8,7 @@ process.stdin.on('data', d => (prompt += d)).on('end', () => {
   const script = JSON.parse(fs.readFileSync(process.env.FAKE_CLAUDE_SCRIPT, 'utf8'));
   const role = /PROOF AUDITOR/.test(prompt) ? 'auditor' : /VERIFIER/.test(prompt) ? 'verifier' : 'reviewer';
   fs.appendFileSync(process.env.FAKE_CLAUDE_SCRIPT + '.calls', role + '\n');
+  fs.appendFileSync(process.env.FAKE_CLAUDE_SCRIPT + '.argv', JSON.stringify({ role, argv: process.argv.slice(2), env: { mem: process.env.CONVEYOR2_RUN_DIR || null, auto: process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY || null } }) + '\n');
   const s = script[role] || { bash: [], out: role === 'reviewer' ? { findings: [], least_confident: [] } : { items: [], audits: [] } };
   const emit = o => process.stdout.write(JSON.stringify(o) + '\n');
   (s.bash || []).forEach((b, i) => {

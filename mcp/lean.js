@@ -127,6 +127,7 @@ function plan(cfg, { repo, runDir }) {
   fs.writeFileSync(settingsFile, JSON.stringify({ enabledPlugins }, null, 2), { mode: 0o600 });
 
   notes.push(`lean run: MCP servers ${Object.keys(defs).join(', ') || '(none)'}; plugins kept: engine${keep.size ? ', ' + Array.from(keep).join(', ') : ''}; ${Object.keys(enabledPlugins).length} plugin ids switched off; built-in tools: ${tools.length ? tools[1] : 'all'}; auto-memory off`);
+  env.CONVEYOR_REVIEW_SETTINGS = settingsFile; // the review engine's agents start with the same plugin settings
   return { args: ['--strict-mcp-config', '--mcp-config', mcpFile, '--settings', settingsFile, ...tools], env, files: [mcpFile, settingsFile], notes };
 }
 

@@ -26,6 +26,12 @@ Paths used throughout:
 
 Journal helper: `node "$E/skills/run/lib/journal.js" set <path> <json-or-string>`.
 
+**Stages move by themselves.** `journal.js checkpoint <STAGE>` records the finished stage and
+moves the run into the next one (CLASSIFY → PLAN → IMPLEMENT → TESTS → GOALS → REVIEW →
+SUITE → SHIP), so conveyor_status stays right. Use `journal.js set stage <STAGE>` only to
+jump: after the slot claim (PLAN), PLAN_GATE, NEEDS_HELP, going back to an earlier stage, or
+where a resume lands.
+
 **Agent models.** Every time you invoke one of Conveyor's agents, pass the Agent
 tool's `model` parameter from `resolved-config.json` `agents.models`:
 `conveyor-classify` → `classify`, `conveyor-planner` → `planner`,
@@ -150,7 +156,7 @@ Don't redo what is already done:
    copies the kept stages' artifacts (`plan.json`, `decisions.json`,
    `goals.json`, `review-r*.json`) into this run dir and their journal fields
    (`classify`, `plan`, `review.start_sha`, `fix_loops_used`) into the journal.
-4. Go straight to `resume_at`: `CLASSIFY` step 3 · `PLAN` step 5 · `IMPLEMENT`
+4. Go straight to `resume_at` (a jump: `journal.js set stage <resume_at>`): `CLASSIFY` step 3 · `PLAN` step 5 · `IMPLEMENT`
    step 6 · `TESTS` step 6 (the test author part) · `GOALS` step 7 · `REVIEW`
    step 8 (rounds continue from the copied `review-rN.json` numbering and the
    carried-over budget) · `SUITE` step 9 · `SHIP` step 11 · `DONE` (the earlier
@@ -168,30 +174,34 @@ Don't redo what is already done:
 Plan approval resumes this way too (`plan_approved`): the approved plan is kept
 unless the ticket changed, so the run goes on to step 6 without stopping again.
 
-## 0. Launch check
+## 0-3. Open: launch check, preflight, task, rule-based classify
+
+One call does the opening steps (launch check, `journal.js init`, preflight, ticket
+fingerprint, rules-only classify):
 
 ```bash
-node "$E/skills/run/lib/session-check.js"
+node "$E/skills/run/lib/open.js"
 ```
 
-Non-zero exit: stop at once. Record nothing; you have no guardrails.
+It prints one JSON object. Read `task.json` and `resolved-config.json` only if you need a
+value the output does not carry (`task.json` is `{ "key": "KB-123" | null, "text": "..." | null,
+"branch": "conveyor/kb-123", "resume": false, "resume_of": null, "resume_reason": null }`).
+The config has already been validated by the launcher; use its values, never guess project facts.
 
-Then `node "$E/skills/run/lib/journal.js" init` and read `task.json` and
-`resolved-config.json`. `task.json` is `{ "key": "KB-123" | null, "text": "..." | null,
-"branch": "conveyor/kb-123", "resume": false, "resume_of": null, "resume_reason": null }`
-(`resume: true`: see "Resuming a stopped run"). The config has already been
-validated by the launcher; use its values, never guess project facts.
-
-## 1. Preflight
-
-First: `node "$E/skills/run/lib/journal.js" set stage PREFLIGHT` (conveyor_status shows it).
-
-```bash
-node "$E/skills/run/lib/preflight.js" --config "$CONVEYOR2_RUN_DIR/resolved-config.json" --repo "<project repo from config.project.repo>"
-```
-
-If a failing service has `needsSkill`, invoke that skill once and re-run. Still
-failing: outcome `env_failed` naming the service. Exit.
+- **Exit 1, `step: "session-check"`**: no guardrails. Stop at once and record nothing.
+- **Exit 1, `step: "preflight"`**: the environment is broken. If a failing service in
+  `preflight` has `needsSkill`, invoke that skill once and run
+  `node "$E/skills/run/lib/open.js"` again. Still failing: outcome `env_failed` naming the
+  service. Exit.
+- **Exit 4**: the STOP file is present (see below). End the session.
+- **Exit 0**: preflight passed; the stage is TASK or CLASSIFY. Go on by the output:
+  - `ticket_ready: false`: the launcher could not read the ticket. Do "Get the task" below
+    yourself, then `journal.js ticket` and classify.js, then "Classify" below.
+  - `resume: true`: step 4 next, then `journal.js resume` (see "Resuming a stopped run");
+    classify only if it says `resume_at: CLASSIFY`.
+  - `classify.decided: true`: that JSON is the classification, already in `classify.json`
+    and the journal's `classify`. Carry on with "Classify" below from the `shape` rules.
+  - `classify.decided: false`: invoke the `conveyor-classify` agent, as below.
 
 **The STOP file is enforced by code** (`<project repo>/<limits.stop_file>`). While it
 exists, `journal.js set stage` refuses to enter the stage and `journal.js checkpoint`
@@ -201,9 +211,7 @@ present" message. On either: record nothing more (the stop is already the outcom
 and end the session at once. The launcher ends the run after a short grace period
 anyway, keeps its slot, and `conveyor_resume` continues it once the file is deleted.
 
-## 2. Get the task
-
-First: `node "$E/skills/run/lib/journal.js" set stage TASK` (conveyor_status shows it).
+### Get the task (only when open.js says `ticket_ready: false`)
 
 - **`key` with `tracker.provider: jira`**: if `$CONVEYOR2_RUN_DIR/ticket.txt`
   already exists, the launcher read the ticket for this run (fresh, with no
@@ -225,18 +233,9 @@ and `Link: <relation from this ticket's side, e.g. is blocked by> KB-12 "<summar
 a blank line, `Description:` and the description (`(none)` if empty), then `Comments:` if any.
 For `text`, the summary on the first line and the rest below it.
 
-- **`resume: true`**: step 4 next, then `journal.js resume` (see "Resuming a
-  stopped run"); classify only if it says `resume_at: CLASSIFY`.
+### Classify
 
-## 3. Classify
-
-First: `node "$E/skills/run/lib/journal.js" set stage CLASSIFY` (conveyor_status shows it).
-
-Classify by rules first; no model is needed for most tickets:
-
-```bash
-node "$E/skills/run/lib/classify.js" "$CONVEYOR2_RUN_DIR/ticket.txt"
-```
+open.js ran the rules (`node "$E/skills/run/lib/classify.js" "$CONVEYOR2_RUN_DIR/ticket.txt"`).
 
 - Exit 0 (`decided: true`): that JSON is the classification. Use it as is.
 - Exit 3 (`decided: false`: a thin ticket whose criteria must be inferred, or
@@ -296,7 +295,7 @@ match by name. A missing transition is noted in the report, not forced.
 
 ## 5. Plan
 
-First: `node "$E/skills/run/lib/journal.js" set stage PLAN` (conveyor_status shows it).
+First: `node "$E/skills/run/lib/journal.js" set stage PLAN` (the claim set the stage to CLAIMED; this is a jump).
 
 Invoke `conveyor-planner` with the task text, the slot path, and any decisions
 already recorded. If it doesn't abstain, invoke `conveyor-plan-reviewer` with
@@ -326,8 +325,6 @@ is proceeding; never ask for confirmation.
   PR body.
 
 ## 6. Implement, then tests
-
-First: `node "$E/skills/run/lib/journal.js" set stage IMPLEMENT` (conveyor_status shows it).
 
 Split the work first:
 
@@ -366,14 +363,12 @@ do not stop.
 
 When every group is done: `journal.js checkpoint IMPLEMENT '{"commit": "<HEAD sha>", "groups": <M>}'`.
 
-Then `journal.js set stage TESTS` and invoke `conveyor-test-author`. It can only
+Then (the checkpoint already moved the run to TESTS) invoke `conveyor-test-author`. It can only
 touch tests. Append its decisions too. On `blocked` with code present, go to
 step 10. When it is done: `git add -A && git commit -m "conveyor: <KEY> tests"`
 and `journal.js checkpoint TESTS '{"commit": "<sha>", "red_green": "<how the new tests were seen to fail on base and pass on the change, or why not>", "uncovered": [...]}'`.
 
 ## 7. Goals for the review loop
-
-First: `node "$E/skills/run/lib/journal.js" set stage GOALS` (conveyor_status shows it).
 
 Turn the task into a goal ledger: one goal per acceptance criterion
 (`has_ac`) or one for the reproduction (`has_repro`):
@@ -394,9 +389,38 @@ node "$E/skills/run/lib/journal.js" set review.start_sha "$(git -C "$SLOT" rev-p
 `proof.type: "test"` for every behavioural goal; `code` only for what no test
 can observe. Then `journal.js checkpoint GOALS`.
 
-## 8. Review ⇄ fix (budget: `stages.review.max_fix_loops`, shared with step 9)
+## Pipeline runs (`CONVEYOR2_PIPELINE=1`, from `runner.pipeline: true`)
 
-First: `node "$E/skills/run/lib/journal.js" set stage REVIEW` (conveyor_status shows it).
+REVIEW ⇄ fix and SUITE run **in code** (the launcher's `pipeline.js`), not in this
+session. What changes for you:
+
+- **Handoff.** `journal.js checkpoint GOALS` (or `set stage REVIEW`/`SUITE`, e.g. on
+  a resume) exits **5** and prints `handoff: true`. Then record nothing more, no
+  outcome, and end the session at once. The launcher carries on.
+- **Keep for the second session.** A new session ships the PR, so what you would
+  otherwise keep in mind goes to files: the plan reviewer's `scope_concerns` to
+  `$CONVEYOR2_RUN_DIR/scope-concerns.json` (step 5), every implementer's
+  `notes_for_reviewer` appended to `$CONVEYOR2_RUN_DIR/notes.json` (step 6), both
+  JSON arrays.
+
+### Pipeline: SHIP session
+
+Started when the prompt names this section. REVIEW and SUITE are done;
+`$CONVEYOR2_RUN_DIR/pipeline.json` says how they ended:
+`{ "status": "green" | "needs_help", "reason", "review": "review-rN.json", "suite_tail", "notes_for_reviewer" }`.
+
+1. Step 0's launch check only (`session-check.js`); skip preflight, the task, classify,
+   claim, plan, implement, tests, goals. The slot is the journal's `workspace.path`;
+   `cd` there.
+2. `green`: step 11. `needs_help`: step 10 (its reason and `suite_tail`, redacted,
+   lead the body), then step 11 as a draft.
+3. In the PR body, `review-rN.json` is pipeline.json's `review`; the notes for the
+   reviewer are `notes.json` plus pipeline.json's `notes_for_reviewer`; the scope
+   concerns are `scope-concerns.json`.
+4. Record the outcome as usual. Never go back to an earlier stage: if something
+   is wrong, record `needs_help` with what and why.
+
+## 8. Review ⇄ fix (budget: `stages.review.max_fix_loops`, shared with step 9)
 
 Each round:
 
@@ -433,8 +457,6 @@ Each round:
 Never run `engine.js waive`: waiving is a human decision.
 
 ## 9. Run the suite
-
-First: `node "$E/skills/run/lib/journal.js" set stage SUITE` (conveyor_status shows it).
 
 Run `stages.test.command` from `stages.test.cwd` **directly with the Bash tool**
 (not inside a script, so the record-test hook sees it), with its output going to
@@ -478,8 +500,6 @@ evidence, and `least_confident`) and the failing test output (redacted, capped:
 the end of `suite.out`, not all of it). Outcome `needs_help` with the PR URL.
 
 ## 11. Ship: squash, push, open the PR
-
-First: `node "$E/skills/run/lib/journal.js" set stage SHIP` (conveyor_status shows it).
 
 1. Squash the rounds: `git reset --soft <review.start_sha>`, then one commit
    with a real message (`<KEY>: <summary>`), using `git.identity` if set, and

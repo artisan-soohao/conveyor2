@@ -149,6 +149,7 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
   check(/conveyor\/task-/.test(branches), 'the task branch is on the remote', branches);
   const argv = JSON.parse(fs.readFileSync(path.join(HOME, 'runs', fs.readdirSync(path.join(HOME, 'runs'))[0], id1, 'fake-argv.json'), 'utf8'));
   check(argv.includes('--plugin-dir') && argv.includes('bypassPermissions') && argv.includes('-p'), 'claude is started headless with the bundled engine');
+  check(argv[argv.indexOf('--model') + 1] === 'sonnet', 'the run session is pinned to agents.models.run (default sonnet) with --model', JSON.stringify(argv));
   check(argv.includes('stream-json') && argv.includes('--verbose'), 'claude is asked for stream-json so progress can be logged');
   const fenv = JSON.parse(fs.readFileSync(path.join(HOME, 'runs', fs.readdirSync(path.join(HOME, 'runs'))[0], id1, 'fake-env.json'), 'utf8'));
   check(fenv.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS === String(120 * 60000), 'claude may wait for background subagents as long as the run may last (not print mode\'s 10 minutes)', JSON.stringify(fenv));
@@ -206,6 +207,34 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     const base = { scm: { base: 'main', provider: 'github' }, stages: { test: { command: 'x' } } };
     check(cfgm.problems(cfgm.withDefaults({ ...base, run: { tools: 'some' } }, repo)).some(x => /run\.tools/.test(x)) &&
       !cfgm.problems(cfgm.withDefaults({ ...base, run: { tools: 'all' } }, repo)).some(x => /run\.tools/.test(x)), "run.tools must be a list or 'all'");
+  }
+
+  console.log('\nrunner.pipeline: REVIEW and SUITE in code, then a SHIP session');
+  {
+    const cfgPath = path.join(repo, '.conveyor', 'config.yml');
+    const before = fs.readFileSync(cfgPath, 'utf8');
+    fs.writeFileSync(cfgPath, before.replace(/command: npm test/, 'command: "node -e 0"') + '\nrunner:\n  pipeline: true\n');
+    const scriptP = path.join(tmp, 'pipe-review.json');
+    fs.writeFileSync(scriptP, JSON.stringify({ verifier: { bash: [{ command: 'node --test --test-name-pattern=test_x', output: '# pass 1\n# fail 0' }],
+      out: { items: [{ id: 'G1', status: 'proven', evidence: 'ran', test_ref: 'test_x' }] } }, auditor: { out: { audits: [{ id: 'G1', verdict: 'accept', reason: 'ok' }] } } }));
+    const saved = { ...process.env };
+    Object.assign(process.env, env, { CONVEYOR_REVIEW_CLAUDE: path.join(__dirname, '..', '..', 'engine', 'review', 'test', 'fake-claude.js'), FAKE_CLAUDE_SCRIPT: scriptP });
+    const runsm = require('../runs');
+    const st = runsm.start({ repo, task: 'add a pipeline file' });
+    const dp = await waitDone(st.id);
+    process.env = saved;
+    fs.writeFileSync(cfgPath, before);
+    const dirP = path.join(HOME, 'runs', fs.readdirSync(path.join(HOME, 'runs')).filter(x => x !== 'tickets')[0], st.id);
+    const rd = f => { try { return JSON.parse(fs.readFileSync(path.join(dirP, f), 'utf8')); } catch { return null; } };
+    check(dp && dp.outcome && dp.outcome.status === 'pr_opened', 'a pipeline run reaches a PR', JSON.stringify(dp && dp.outcome));
+    check((rd('fake-handoff.json') || {}).exit === 5, 'the session handed over at GOALS (journal.js exit 5)', JSON.stringify(rd('fake-handoff.json')));
+    const jp = rd('journal.json') || {};
+    check(jp.checkpoints && jp.checkpoints.REVIEW && jp.checkpoints.REVIEW.by === 'pipeline' && jp.checkpoints.SUITE && jp.checkpoints.SUITE.by === 'pipeline', 'REVIEW and SUITE were checkpointed by the pipeline', JSON.stringify(jp.checkpoints));
+    const ship = rd('fake-ship.json') || {};
+    check(ship.pipeline && ship.pipeline.status === 'green' && ship.pipeline.review === 'review-r1.json', 'the SHIP session got pipeline.json (green, its review file)', JSON.stringify(ship.pipeline));
+    const logP = fs.readFileSync(path.join(dirP, 'claude.log'), 'utf8');
+    check(/\[launcher\] pipeline: REVIEW runs in code/.test(logP) && /\[launcher\] pipeline: green/.test(logP), 'claude.log shows the handover and the pipeline result', logP.slice(-1500));
+    check(dp && dp.slot_released === true, 'the slot is freed after the pushed PR', dp && dp.slot_note);
   }
 
   console.log('\nthe launcher reads the Jira ticket itself, with no model');
@@ -815,8 +844,8 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     check(readJ(m1.id, 'fake-stop.json').set_stage_exit === 4, 'journal.js set stage refuses the next stage while STOP exists (exit 4)', JSON.stringify(readJ(m1.id, 'fake-stop.json')));
     check(d1 && d1.state === 'interrupted' && d1.outcome.reason === 'stopped' && /STOP file/.test(d1.outcome.summary) && !d1.slot_released,
       'the run ends interrupted / stopped and keeps its slot', JSON.stringify(d1 && d1.outcome));
-    check(readJ(m1.id, 'journal.json').stage !== 'IMPLEMENT' && Object.keys(readJ(m1.id, 'journal.json').checkpoints).join() === 'CLASSIFY,PLAN' && !onRemote(m1.branch),
-      'it never entered IMPLEMENT, kept its CLASSIFY and PLAN checkpoints, and pushed nothing', readJ(m1.id, 'journal.json').stage);
+    check(Object.keys(readJ(m1.id, 'journal.json').checkpoints).join() === 'CLASSIFY,PLAN' && !onRemote(m1.branch),
+      'it did no IMPLEMENT work (no checkpoint for it; the PLAN checkpoint already named IMPLEMENT as the next stage), kept its CLASSIFY and PLAN checkpoints, and pushed nothing', readJ(m1.id, 'journal.json').stage);
     let r = await c.call('conveyor_resume', { run_id: m1.id });
     check(r.isError && /STOP file is present/.test(r.text), 'conveyor_resume refuses while the STOP file is there', r.text);
     r = await c.call('conveyor_start', { task: 'anything new' });

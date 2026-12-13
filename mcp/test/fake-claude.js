@@ -23,6 +23,9 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
+// runner.pipeline: a fix agent is started with --json-schema (fake-agent.js plays it), and the
+// SHIP session's prompt names its section (handled below, after the stream starts).
+if (process.argv.includes('--json-schema')) { require('./fake-agent'); return; }
 const runDir = process.env.CONVEYOR2_RUN_DIR;
 const ENGINE = process.argv[process.argv.indexOf('--plugin-dir') + 1];
 fs.writeFileSync(path.join(runDir, 'fake-argv.json'), JSON.stringify(process.argv.slice(2)));
@@ -49,7 +52,19 @@ let modes = {};
 try { modes = JSON.parse(fs.readFileSync(path.join(process.env.CONVEYOR2_HOME, 'fake-modes.json'), 'utf8')); } catch { }
 const t = task.text || '';
 const mode = task.resume ? 'resume' : modes[task.key] || (/stopignore/.test(t) ? 'stopignore' : /stopmid/.test(t) ? 'stopmid' : null) || (/crash/.test(t) ? 'crash' : /halfway/.test(t) ? 'halfway' : /limit/.test(t) ? 'limit' : /gate/.test(t) ? 'gate' : 'pr');
-const J = (...a) => execFileSync(process.execPath, [path.join(ENGINE, 'skills', 'run', 'lib', 'journal.js'), ...a], { encoding: 'utf8' });
+const J = (...a) => execFileSync(process.execPath, [path.join(ENGINE, 'skills', 'run', 'lib', 'journal.js'), ...a.filter(x => x !== undefined)], { encoding: 'utf8' });
+// The pipeline's SHIP session: REVIEW and SUITE were done in code; push and open the PR.
+if (/Pipeline: SHIP session/.test(process.argv[process.argv.length - 1])) {
+  const ws0 = j().workspace;
+  const pj = JSON.parse(fs.readFileSync(path.join(runDir, 'pipeline.json'), 'utf8'));
+  fs.writeFileSync(path.join(runDir, 'fake-ship.json'), JSON.stringify({ pipeline: pj, argv: process.argv.slice(2) }));
+  g(['push', '-q', '-u', cfg.scm.remote, task.branch], ws0.path);
+  const green = pj.status === 'green';
+  J('checkpoint', 'SHIP', JSON.stringify({ pr_url: `https://example.test/pr/${task.key}` }));
+  save({ ...j(), outcome: { status: green ? 'pr_opened' : 'needs_help', summary: `shipped after the pipeline (${pj.status})`, pr_url: `https://example.test/pr/${task.key}` } });
+  process.exit(0);
+}
+
 const claim = JSON.parse(execFileSync(process.execPath, [path.join(ENGINE, 'lib', 'slots.js'), 'claim', '--repo', cfg.project.repo,
   '--task', task.key, '--branch', task.branch, '--run-dir', runDir], { encoding: 'utf8' }));
 // slots.js claim --run-dir records the workspace itself; fail loudly if it did not.
@@ -113,6 +128,17 @@ if (mode === 'limit') {
   emit({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
   emit({ type: 'result', subtype: 'success', is_error: true, result: text });
   process.exit(1);
+}
+if (process.env.CONVEYOR2_PIPELINE === '1') {
+  // Goals for the review engine, then hand over at GOALS as the skill says (journal.js exits 5).
+  const goals = path.join(runDir, 'goals.json');
+  fs.writeFileSync(goals, JSON.stringify({ goals: [{ id: 'G1', claim: 'the file exists', proof: { type: 'test', detail: 'test_x' } }] }));
+  execFileSync(process.execPath, [path.join(ENGINE, 'review', 'engine.js'), 'goals', '--repo', claim.path, '--ticket', task.key, '--file', goals], { stdio: 'ignore' });
+  for (const st of ['IMPLEMENT', 'TESTS']) if (!done(st)) J('checkpoint', st, st === 'TESTS' ? '{"uncovered":[]}' : undefined);
+  let code = 0;
+  try { J('checkpoint', 'GOALS'); } catch (e) { code = e.status; }
+  fs.writeFileSync(path.join(runDir, 'fake-handoff.json'), JSON.stringify({ exit: code }));
+  process.exit(0);
 }
 for (const st of ['IMPLEMENT', 'TESTS', 'GOALS', 'REVIEW', 'SUITE']) if (!done(st)) J('checkpoint', st);
 g(['push', '-q', '-u', cfg.scm.remote, task.branch], claim.path);

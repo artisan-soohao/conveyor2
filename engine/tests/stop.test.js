@@ -62,7 +62,7 @@ console.log('\nwithout STOP: unchanged');
   const r = J('set', 'stage', 'IMPLEMENT');
   check(r.status === 0 && readJ().stage === 'IMPLEMENT' && !readJ().outcome, 'journal.js set stage works as before', r.stderr);
   const c = J('checkpoint', 'IMPLEMENT');
-  check(c.status === 0 && readJ().checkpoints.IMPLEMENT, 'and checkpoint', c.stderr);
+  check(c.status === 0 && readJ().checkpoints.IMPLEMENT && readJ().stage === 'TESTS', 'and checkpoint (which now enters the next stage)', c.stderr);
 }
 
 console.log('\nwith STOP');
@@ -79,7 +79,7 @@ console.log('\nwith STOP');
   check(c.status === 4 && out.stopped && out.checkpointed === 'TESTS' && readJ().checkpoints.TESTS, 'checkpoint records the finished stage, then exits 4 (stopped)', c.stdout);
   const s = J('set', 'stage', 'GOALS');
   const j = readJ();
-  check(s.status === 4 && j.stage === 'IMPLEMENT' && j.outcome && j.outcome.status === 'interrupted' && j.outcome.reason === 'stopped' && j.stopped.before === 'GOALS',
+  check(s.status === 4 && j.stage === 'TESTS' && j.outcome && j.outcome.status === 'interrupted' && j.outcome.reason === 'stopped' && j.stopped.before === 'GOALS',
     'set stage refuses the next stage (exit 4) and records interrupted / stopped as the outcome', s.stdout + JSON.stringify(j.outcome));
   check(J('set', 'stage', 'SHIP').status === 4, 'SHIP above all');
 }

@@ -25,7 +25,7 @@
  *   node engine.js run   --repo <dir> --base <ref> --head <ref> --key <branch>
  *                        [--ticket KB-1] [--report <file>] [--json <file>]
  *                        [--require-goals] [--strict] [--full-review]
- *                        [--test-cmd "<cmd>"] [--test-cwd <dir>] [--skill <review skill>]
+ *                        [--test-cmd "<cmd>"] [--test-cwd <dir>] [--test-filter "<arg with {name}>"] [--skill <review skill>]
  *   node engine.js goals --repo <dir> --ticket KB-1 --file goals.json
  *   node engine.js status --repo <dir> --key <branch>
  *   node engine.js waive --repo <dir> --key <branch> --id F3 --reason "..."   (humans only)
@@ -34,15 +34,25 @@
  *
  * Exit: 0 PASS, 1 BLOCK, 2 ERROR (no verdict / timeout / infra).
  *
+ * Before VERIFY, items that already name their test (test_ref) are run by the harness itself
+ * when a test filter is set (--test-filter "--filter={name}"): a red one ends the round's checks.
+ * Every fresh test proof is then run with the branch's source changes undone (base check) and
+ * must fail there. An accepted audit is reused while the claim and its test files are unchanged.
+ *
  * Flags win over env: CONVEYOR_REVIEW_MODEL (opus), CONVEYOR_VERIFY_MODEL (= review model),
+ * CONVEYOR_AUDIT_MODEL (= verify model), CONVEYOR_REVIEW_TEST_FILTER (none),
+ * CONVEYOR_REVIEW_BASE_CHECK (1),
  * CONVEYOR_REVIEW_EFFORT (medium), CONVEYOR_REVIEW_TIMEOUT (900 s per agent call),
- * CONVEYOR_REVIEW_CLAUDE (claude), CONVEYOR_REVIEW_TEST_CMD, CONVEYOR_REVIEW_TEST_CWD (.),
+ * CONVEYOR_REVIEW_CLAUDE (claude), CONVEYOR_REVIEW_LEAN (1; 0 = agents load every MCP server and plugin and auto memory),
+ * CONVEYOR_REVIEW_SETTINGS (the run's plugin settings file; the launcher sets it), CONVEYOR_REVIEW_TEST_CMD, CONVEYOR_REVIEW_TEST_CWD (.),
  * CONVEYOR_REVIEW_SKILL (none), CONVEYOR_REVIEW_STRICT (1 = SHOULD-FIX blocks).
  */
 'use strict';
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const crypto = require('crypto');
+const { parseStream } = require('../lib/claude');
 
 // ---------- args / env ----------
 function parseArgs(argv) {
@@ -61,12 +71,22 @@ function parseArgs(argv) {
 const args = parseArgs(process.argv.slice(2));
 const cmd = args._[0];
 const env = process.env;
+// Lean agents (default): no MCP servers, the run's plugin settings, no auto memory.
+// CONVEYOR_REVIEW_LEAN=0 starts them the old way (everything the user has loaded).
+const LEAN = env.CONVEYOR_REVIEW_LEAN !== '0';
 const CFG = {
   model: env.CONVEYOR_REVIEW_MODEL || 'opus',
   verifyModel: env.CONVEYOR_VERIFY_MODEL || env.CONVEYOR_REVIEW_MODEL || 'opus',
+  auditModel: env.CONVEYOR_AUDIT_MODEL || env.CONVEYOR_VERIFY_MODEL || env.CONVEYOR_REVIEW_MODEL || 'opus',
+  // How to run one named test: appended to the test command with {name} filled in
+  // (e.g. "--filter={name}"). Set, goals that already name their test are checked by
+  // running it here, with no verifier agent. Unset, the verifier agent does it.
+  testFilter: (typeof args['test-filter'] === 'string' && args['test-filter']) || env.CONVEYOR_REVIEW_TEST_FILTER || '',
+  baseCheck: env.CONVEYOR_REVIEW_BASE_CHECK !== '0',
   effort: env.CONVEYOR_REVIEW_EFFORT || 'medium',
   timeoutS: parseInt(env.CONVEYOR_REVIEW_TIMEOUT || '900', 10),
   claude: env.CONVEYOR_REVIEW_CLAUDE || 'claude',
+  settings: env.CONVEYOR_REVIEW_SETTINGS || '',
   testCmd: (typeof args['test-cmd'] === 'string' && args['test-cmd']) || env.CONVEYOR_REVIEW_TEST_CMD || '',
   testCwd: (typeof args['test-cwd'] === 'string' && args['test-cwd']) || env.CONVEYOR_REVIEW_TEST_CWD || '.',
   skill: (typeof args.skill === 'string' && args.skill) || env.CONVEYOR_REVIEW_SKILL || '',
@@ -141,12 +161,14 @@ const REVIEW_SCHEMA = {
 // what the agent ACTUALLY ran, read from the stream-json transcript.
 function runAgent({ prompt, schema, model, tools, allowed, label, addDirs }) {
   const childEnv = { ...env };
-  delete childEnv.CONVEYOR_RUN_DIR; // never let a nested agent write into a Conveyor run journal
+  delete childEnv.CONVEYOR2_RUN_DIR; // never let a nested agent write into a Conveyor run journal
+  if (LEAN) childEnv.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
   const a = ['-p', '--model', model, '--effort', CFG.effort,
     '--tools', tools.join(','), '--allowedTools', ...allowed,
     '--permission-mode', 'dontAsk', '--max-turns', '60',
     '--json-schema', JSON.stringify(schema),
     '--output-format', 'stream-json', '--verbose'];
+  if (LEAN) a.push('--strict-mcp-config', ...(CFG.settings ? ['--settings', CFG.settings] : []));
   for (const d of addDirs || []) a.push('--add-dir', d);
   log(`${label}: running ${model} (${CFG.effort})...`);
   // A .js "claude" (test stub) runs under this node.
@@ -159,20 +181,7 @@ function runAgent({ prompt, schema, model, tools, allowed, label, addDirs }) {
   const tPath = path.join(STATE, 'transcripts', `${Date.now()}-${label}.jsonl`);
   fs.writeFileSync(tPath, r.stdout || '');
   if (r.error) return { error: `${label}: ${r.error.code === 'ETIMEDOUT' ? `timed out after ${CFG.timeoutS}s` : r.error.message}` };
-  const uses = new Map(); const bash = []; let result = null;
-  for (const line of (r.stdout || '').split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    let ev; try { ev = JSON.parse(line); } catch { continue; }
-    const content = ev.message && Array.isArray(ev.message.content) ? ev.message.content : [];
-    if (ev.type === 'assistant') for (const c of content)
-      if (c.type === 'tool_use' && c.name === 'Bash') uses.set(c.id, String(c.input && c.input.command || ''));
-    if (ev.type === 'user') for (const c of content) if (c.type === 'tool_result' && uses.has(c.tool_use_id)) {
-      const text = typeof c.content === 'string' ? c.content
-        : (c.content || []).map(x => x.text || '').join('\n');
-      bash.push({ command: uses.get(c.tool_use_id), output: text, isError: !!c.is_error });
-    }
-    if (ev.type === 'result') result = ev;
-  }
+  const { result, bash } = parseStream(r.stdout);
   if (!result || result.is_error || !result.structured_output)
     return { error: `${label}: no structured verdict (exit ${r.status}); transcript ${tPath}` };
   return { out: result.structured_output, bash, transcript: tPath };
@@ -226,6 +235,74 @@ function checkEvidence(item, v, bash, head) {
   const real = cites.filter(f => git(['cat-file', '-e', `${head}:${f.replace(/\\/g, '/')}`], { allowFail: true }) !== null);
   if (!real.length) return { ...v, status: 'unproven', evidence: 'harness: code proof cites no file that exists at head. ' + v.evidence };
   return v;
+}
+
+// ---------- tests run by the harness (no agent) ----------
+const BASE_CRASH = /MODULE_NOT_FOUND|Cannot find module|Class "[^"]+" not found|Error: Class|ParseError|SyntaxError|Fatal error/i;
+const IS_TEST_PATH = /(^|\/)(tests?|spec|__tests__)\/|[._-](test|spec)\.[a-z]+$|Test\.php$/i;
+// "A::t1 ; B::t2" -> ["t1", "t2"]: the part a filter matches on.
+const refNames = ref => String(ref || '').split(';').map(g => g.trim()).filter(Boolean).map(g => g.split('::').pop().trim()).filter(Boolean);
+const filterCmd = name => (CFG.testCmd && CFG.testFilter ? `${CFG.testCmd} ${CFG.testFilter.split('{name}').join(name)}` : null);
+function shellRun(command) {
+  const r = spawnSync(command, { cwd: path.resolve(repo, CFG.testCwd), shell: true, encoding: 'utf8',
+    maxBuffer: 256 * 1024 * 1024, timeout: CFG.timeoutS * 1000, windowsHide: true });
+  return { command, output: `${r.stdout || ''}${r.stderr || ''}`, isError: r.status !== 0 };
+}
+// Runs every test an item names. { runs, passed, noTests }.
+function runNamed(item) {
+  const runs = refNames(item.test_ref).map(n => shellRun(filterCmd(n)));
+  const noTests = runs.some(r => /No tests (executed|found)/i.test(r.output));
+  return { runs, passed: runs.length > 0 && runs.every(testRunPassed), noTests };
+}
+const tail = (t, n = 600) => String(t || '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').slice(-n);
+// The changed test files that mention one of the item's test names.
+function testFilesFor(item, base, head) {
+  const names = refNames(item.test_ref);
+  if (!names.length) return [];
+  const changed = (git(['diff', '--name-only', '--diff-filter=AM', base, head]) || '').split('\n').filter(f => f && IS_TEST_PATH.test(f));
+  return changed.filter(f => { const body = git(['show', `${head}:${f}`], { allowFail: true }) || ''; return names.some(n => body.includes(n)); });
+}
+/*
+ * Red on base: with the branch's source changes undone (its tests kept), the item's
+ * tests must FAIL. Done in place (the slot has vendor/, node_modules/; a fresh worktree
+ * would not) on a clean tree, and the tree is put back exactly as it was.
+ * { status: 'red' | 'green' | 'skipped', note }
+ */
+function baseCheck(item, base, head) {
+  if (!CFG.baseCheck || !filterCmd('x')) return { status: 'skipped', note: 'no test filter' };
+  if ((git(['status', '--porcelain']) || '').trim()) return { status: 'skipped', note: 'working tree not clean' };
+  const tests = new Set(testFilesFor(item, base, head));
+  if (!tests.size) return { status: 'skipped', note: 'no changed test file names this test' };
+  const changes = (git(['diff', '--name-status', '--no-renames', base, head]) || '').split('\n').filter(Boolean)
+    .map(l => { const [st, f] = l.split('\t'); return { st, f }; }).filter(c => !tests.has(c.f) && !IS_TEST_PATH.test(c.f));
+  if (!changes.length) return { status: 'skipped', note: 'no source change to undo' };
+  const addedAtBase = [];
+  try {
+    for (const c of changes) {
+      if (c.st === 'A') fs.rmSync(path.join(repo, c.f), { force: true });
+      else { git(['checkout', base, '--', c.f]); if (c.st === 'D') addedAtBase.push(c.f); }
+    }
+    const r = runNamed(item);
+    if (r.noTests) return { status: 'skipped', note: 'the test did not run on base' };
+    const out = r.runs.map(x => x.output).join('\n');
+    if (r.passed) return { status: 'green', note: `passes on base: ${tail(out, 300)}` };
+    // A crash before any assertion (missing class/module, parse error) is red only when it names
+    // something this branch adds; otherwise the environment, not the change, made it fail.
+    if (BASE_CRASH.test(out)) {
+      const added = changes.filter(c => c.st === 'A').map(c => path.basename(c.f).replace(/\.[^.]+$/, ''));
+      if (!added.some(n => n && out.includes(n))) return { status: 'skipped', note: `crashed on base without naming an added file: ${tail(out, 200)}` };
+    }
+    return { status: 'red', note: 'fails on base, passes on the change' };
+  } finally {
+    git(['reset', '-q', '--hard', head]);
+    for (const f of addedAtBase) fs.rmSync(path.join(repo, f), { force: true });
+  }
+}
+// An accepted audit stays valid while the goal's claim and its test files are unchanged.
+function auditKey(item, head, files) {
+  const h = crypto.createHash('sha1').update(`${item.claim}\n${item.test_ref || ''}\n`);
+  for (const f of [...files].sort()) h.update(`${f}\n${git(['show', `${head}:${f}`], { allowFail: true }) || ''}\n`);
+  return h.digest('hex').slice(0, 16);
 }
 
 // ---------- ledger ----------
@@ -289,13 +366,48 @@ function cmdRun() {
   // Code review only where there is unreviewed code: the first round, or new work pushed after a
   // PASS. A round after a BLOCK is a fix round: it is judged on its proofs, not re-reviewed.
   const prev = ledger.rounds.length ? ledger.rounds[ledger.rounds.length - 1] : null;
-  const codeReview = args['full-review'] === true || !prev || (prev.verdict === 'PASS' && last !== head);
+  // A round can skip the review (a targeted test failed, below), so "reviewed before" is its own
+  // flag; older ledgers without it were reviewed on their first round.
+  const reviewedBefore = ledger.code_reviewed === undefined ? !!prev : ledger.code_reviewed;
+  let codeReview = args['full-review'] === true || !reviewedBefore || (prev.verdict === 'PASS' && last !== head);
 
-  // 1. VERIFY
   const toVerify = ledger.items.filter(i =>
     ['open', 'unproven', 'regressed'].includes(i.status) ||
     (i.status === 'proven' && (!linear || touched(i, deltaFiles) || (i.kind === 'goal' && deltaFiles.size && last !== head))));
-  if (toVerify.length) {
+
+  // 0. TARGETED TESTS — items that already name their test are run here, by the harness, with no
+  //    agent. A red one ends the round's checks (stop at first failure): no verifier, audit or
+  //    review is paid for while a known test fails. Greens of a red round are not recorded as
+  //    proven, so the next round runs and audits them again.
+  const byHarness = new Set();
+  let targetedRed = false;
+  const harnessProven = [];
+  if (filterCmd('x')) for (const item of toVerify) {
+    if (!item.test_ref || !(item.proof && ['test', 'either'].includes(item.proof.type))) continue;
+    const r = runNamed(item);
+    if (r.noTests) continue; // the name no longer matches a test: let the verifier map it again
+    byHarness.add(item.id);
+    const cmds = r.runs.map(x => x.command).join(' ;; ');
+    if (r.passed) harnessProven.push({ item, observed: { command: cmds, output_tail: tail(r.runs.map(x => x.output).join('\n---\n'), 3000) },
+      evidence: `harness: ran ${cmds}: passed.` });
+    else {
+      targetedRed = true;
+      const was = item.status;
+      item.status = was === 'proven' ? 'regressed' : 'unproven';
+      item.evidence = `harness: ran ${cmds}: failed. ${tail(r.runs.map(x => x.output).join('\n'))}`;
+      item.history = [...(item.history || []), { round: R, head: head.slice(0, 12), status: item.status }];
+    }
+  }
+  if (targetedRed) codeReview = false;
+  else for (const { item, observed, evidence } of harnessProven) {
+    item.status = 'proven'; item.evidence = evidence;
+    item.history = [...(item.history || []), { round: R, head: head.slice(0, 12), status: 'proven' }];
+    freshlyProven.push({ item, observed });
+  }
+
+  // 1. VERIFY — an agent, only for what the harness could not run.
+  const forVerifier = targetedRed ? [] : toVerify.filter(i => !byHarness.has(i.id));
+  if (forVerifier.length) {
     const tc = CFG.testCmd;
     const allowed = ['Read', 'Grep', 'Glob', 'Bash(cd:*)', 'Bash(git diff:*)', 'Bash(git show:*)',
       'Bash(git log:*)', 'Bash(git rev-parse:*)', `Bash(${tc}:*)`, `Bash(cd ${CFG.testCwd} && ${tc}:*)`];
@@ -304,10 +416,10 @@ function cmdRun() {
       addDirs: [STATE],
       schema: VERIFY_SCHEMA,
       prompt: render(prompt('verifier'), { TICKET: ticket || key, BASE: base, HEAD: head, FULL_DIFF: fullDiff,
-        TEST_CMD: tc, TEST_CWD: CFG.testCwd, ITEMS: '```json\n' + JSON.stringify(toVerify.map(brief), null, 2) + '\n```' }),
+        TEST_CMD: tc, TEST_CWD: CFG.testCwd, ITEMS: '```json\n' + JSON.stringify(forVerifier.map(brief), null, 2) + '\n```' }),
     });
     if (res.error) die(res.error);
-    for (const item of toVerify) {
+    for (const item of forVerifier) {
       const raw = res.out.items.find(v => v.id === item.id)
         || { id: item.id, status: 'unproven', evidence: 'harness: verifier returned no verdict for this item.' };
       const v = checkEvidence(item, raw, res.bash, head);
@@ -320,23 +432,51 @@ function cmdRun() {
     }
   }
 
-  // 2. PROOF AUDIT — an independent agent judges whether each fresh proof is correct
-  //    (exercises the scenario, would fail without the fix, matches what was required).
+  // 2a. BASE CHECK (harness) — a test proof must fail with the branch's source changes undone.
+  //     A test that passes on base cannot prove the change: rejected without an agent.
+  for (const fp of [...freshlyProven]) {
+    const { item } = fp;
+    if (!item.test_ref || targetedRed) continue;
+    const bc = baseCheck(item, base, head);
+    item.base_check = { round: R, ...bc };
+    if (bc.status === 'green') {
+      item.status = 'unproven';
+      item.evidence = `harness: ${refNames(item.test_ref).join(', ')} ${bc.note}, so it does not prove the change. (was: ${item.evidence})`;
+      item.history[item.history.length - 1].status = 'unproven (passes on base)';
+      freshlyProven.splice(freshlyProven.indexOf(fp), 1);
+    }
+  }
+
+  // 2b. PROOF AUDIT — an independent agent judges whether each fresh proof asserts what its item
+  //     requires. An accepted audit is reused while the claim and its test files are unchanged.
   let auditNotes = [];
-  if (freshlyProven.length) {
-    const proofs = freshlyProven.map(({ item, observed }) => ({ ...brief(item), evidence: item.evidence,
-      evidence_files: item.evidence_files, test_ref: item.test_ref || undefined, observed_run: observed || undefined }));
+  const toAudit = [];
+  for (const fp of freshlyProven) {
+    const files = new Set([...testFilesFor(fp.item, base, head), ...(fp.item.evidence_files || []).map(s => s.replace(/:\d+(-\d+)?$/, ''))]);
+    fp.files = files; fp.key = auditKey(fp.item, head, files);
+    const prevAudit = fp.item.audit;
+    if (prevAudit && prevAudit.verdict === 'accept' && prevAudit.key === fp.key) { prevAudit.reused_round = R; continue; }
+    toAudit.push(fp);
+  }
+  if (toAudit.length) {
+    const proofs = toAudit.map(({ item, observed }) => ({ ...brief(item), evidence: item.evidence,
+      evidence_files: item.evidence_files, test_ref: item.test_ref || undefined, observed_run: observed || undefined,
+      base_check: item.base_check || undefined }));
+    // The auditor's diff: only the files its proofs touch (the full diff stays available).
+    const auditFiles = [...new Set(toAudit.flatMap(fp => [...fp.files]))];
+    const auditDiff = path.join(STATE, 'diffs', `${head}.r${R}.audit.diff`);
+    fs.writeFileSync(auditDiff, (auditFiles.length ? git(['diff', '--no-color', base, head, '--', ...auditFiles]) : git(['diff', '--no-color', rangeFrom, head])) + '\n');
     const res = runAgent({
-      label: `audit-r${R}`, model: CFG.model, tools: ['Read', 'Grep', 'Glob'],
+      label: `audit-r${R}`, model: CFG.auditModel, tools: ['Read', 'Grep', 'Glob'],
       allowed: ['Read', 'Grep', 'Glob'], addDirs: [STATE], schema: AUDIT_SCHEMA,
-      prompt: render(prompt('auditor'), { TICKET: ticket || key, HEAD: head, REVIEW_DIFF: reviewDiff,
+      prompt: render(prompt('auditor'), { TICKET: ticket || key, HEAD: head, REVIEW_DIFF: auditDiff,
         FULL_DIFF: fullDiff, PROOFS: '```json\n' + JSON.stringify(proofs, null, 2) + '\n```' }),
     });
     if (res.error) die(res.error);
-    for (const { item } of freshlyProven) {
+    for (const { item, key: akey } of toAudit) {
       const a = res.out.audits.find(x => x.id === item.id)
         || { verdict: 'reject', reason: 'harness: auditor returned no verdict for this proof.' };
-      item.audit = { round: R, verdict: a.verdict, reason: a.reason };
+      item.audit = { round: R, verdict: a.verdict, reason: a.reason, key: akey };
       if (a.verdict === 'reject') {
         item.status = 'unproven';
         item.evidence = `auditor rejected the proof: ${a.reason} (verifier said: ${item.evidence})`;
@@ -349,6 +489,7 @@ function cmdRun() {
   // 3. CODE REVIEW — only on unreviewed code (see codeReview above).
   let review = { findings: [], reopen: [], least_confident: [], test_quality: 'n/a' };
   if (codeReview && !(linear && last === head)) {
+    ledger.code_reviewed = true;
     const res = runAgent({
       label: `review-r${R}`, model: CFG.model, tools: ['Read', 'Grep', 'Glob', 'Skill'],
       allowed: ['Read', 'Grep', 'Glob', 'Skill'], addDirs: [STATE], schema: REVIEW_SCHEMA,
@@ -388,7 +529,7 @@ function cmdRun() {
   mkdirp(path.dirname(reportPath)); fs.writeFileSync(reportPath, report);
   if (args.json) writeJson(path.resolve(args.json), { verdict: pass ? 'pass' : 'blocked', round: R, head, tree,
     blockers: blockers.map(brief), items: ledger.items, nits: review.findings.filter(f => f.severity === 'NIT'),
-    least_confident: review.least_confident, test_quality: review.test_quality, code_review: codeReview, audit_notes: auditNotes, env_problems: envProblems,
+    least_confident: review.least_confident, test_quality: review.test_quality, code_review: codeReview, audit_notes: auditNotes, env_problems: envProblems, targeted_red: targetedRed, harness_checked: [...byHarness],
     goals_present: !noGoals, report: reportPath });
   log(`${pass ? 'PASS' : 'BLOCK'} — round ${R}, ${blockers.length} unproven gating item(s). Report: ${reportPath}`);
   // stdout: the report path, then one short line per blocker. The caller acts on these lines and looks

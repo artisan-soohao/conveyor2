@@ -23,6 +23,16 @@ check "$(run r1)" 1 "claimed-but-unrun test blocks"
 check "$(node "$ENGINE" status --repo . --key agmo/kb-1 --state-dir "$T/st" | status_of G1)" unproven "G1 unproven after fake claim"
 check "$(calls auditor r1)" 0 "auditor skipped when nothing proven"
 check "$(calls reviewer r1)" 1 "first round does a code review"
+# Lean agents: no MCP servers, the run's plugin settings, no auto memory; CONVEYOR_REVIEW_LEAN=0 undoes it.
+lean_n() { grep -c "$1" "$T/r1.json.argv" 2>/dev/null; true; }
+check "$(lean_n '"--strict-mcp-config"')" "$(wc -l < "$T/r1.json.argv" | tr -d ' ')" "every review agent starts with --strict-mcp-config"
+check "$(lean_n '"auto":"1"')" "$(wc -l < "$T/r1.json.argv" | tr -d ' ')" "every review agent starts with auto memory off"
+echo l1 > l.js; git add l.js; git commit -qm l1
+check "$(CONVEYOR2_RUN_DIR=/some/run CONVEYOR_REVIEW_SETTINGS=run-settings.json FAKE_CLAUDE_SCRIPT="$T/r1.json" node "$ENGINE" run --repo . --base main --head HEAD --key agmo/kb-1x --ticket KB-1 --state-dir "$T/st" --json "$T/l.json" >"$T/l.out" 2>&1; tail -1 "$T/r1.json.argv" | node -e 'const l=JSON.parse(require("fs").readFileSync(0,"utf8"));console.log(l.argv.includes("--settings")+","+l.argv.includes("run-settings.json")+","+l.env.mem)')" "true,true,null" "the run's plugin settings are passed on and CONVEYOR2_RUN_DIR is cleared"
+echo l2 > l.js; git commit -qam l2
+CONVEYOR_REVIEW_LEAN=0 FAKE_CLAUDE_SCRIPT="$T/r1.json" node "$ENGINE" run --repo . --base main --head HEAD --key agmo/kb-1y --ticket KB-1 --state-dir "$T/st" --json "$T/l0.json" >/dev/null 2>&1
+check "$(tail -1 "$T/r1.json.argv" | grep -c 'strict-mcp-config')" 0 "CONVEYOR_REVIEW_LEAN=0 starts agents the old way"
+
 
 # 2. Fix round: test really ran and passed, but auditor rejects the proof -> still blocked, no code review.
 echo 'c' > f.js && git commit -qam two
@@ -69,5 +79,42 @@ next; check "$(proof "[$A_OK]" 'A::t1 ; B::t2')" unproven "multi-test ref: one n
 next; check "$(proof "[$A_OK,$B_BAD]" 'A::t1 ; B::t2')" unproven "multi-test ref: one failed"
 next; check "$(proof "[$A_FUMBLED,$A_OK]" 'A::t1')" proven "fumbled run then passing re-run counts"
 next; check "$(proof "[$A_OK]" 'A::t1')" proven "single test ref unchanged"
+
+# 6. Harness-run tests (--test-filter): targeted run, base check, audit reuse, stop at first failure.
+H="$T/h6"; mkdir -p "$H" && cd "$H" && git init -q -b main && git config user.email t@t && git config user.name t
+echo 'module.exports = 1;' > lib.js && git add . && git commit -qm base && git checkout -qb agmo/kb-6
+echo 'module.exports = 2;' > lib.js && mkdir tests
+printf "const test=require('node:test');const assert=require('node:assert');\ntest('test_y',()=>assert.equal(require('../lib'),2));\ntest('test_z',()=>assert.ok(true));\n" > tests/y.test.js
+git add . && git commit -qm change
+echo '{"goals":[{"id":"G1","claim":"lib is 2","proof":{"type":"test","detail":"test_y"}}]}' > "$T/g6.json"
+node "$ENGINE" goals --repo . --ticket KB-6 --file "$T/g6.json" --state-dir "$T/st6" 2>/dev/null
+h6() { FAKE_CLAUDE_SCRIPT="$T/$1.json" CONVEYOR_REVIEW_TEST_CMD="node --test" CONVEYOR_REVIEW_TEST_FILTER="--test-name-pattern={name}" \
+  node "$ENGINE" run --repo . --base main --head HEAD --key agmo/kb-6 --ticket KB-6 --require-goals --state-dir "$T/st6" --json "$T/$1.review.json" >/dev/null 2>"$T/$1.err"; echo $?; }
+g6() { node "$ENGINE" status --repo . --key agmo/kb-6 --state-dir "$T/st6" | status_of G1; }
+Y_OK='[{"command":"node --test --test-name-pattern=test_y tests/","output":"# pass 1\n# fail 0"}]'
+echo "{\"verifier\":{\"bash\":$Y_OK,\"out\":{\"items\":[{\"id\":\"G1\",\"status\":\"proven\",\"evidence\":\"ran\",\"test_ref\":\"test_y\"}]}},\"auditor\":{\"out\":{\"audits\":[{\"id\":\"G1\",\"verdict\":\"accept\",\"reason\":\"ok\"}]}}}" > "$T/h1.json"
+check "$(h6 h1)" 0 "first round: verifier maps the test, base check red, audit accepts"
+check "$(node -e 'const r=require(process.argv[1]);console.log(r.items.find(i=>i.id==="G1").base_check.status)' "$T/h1.review.json")" red "base check: test fails with the source change undone"
+check "$(git status --porcelain | wc -l | tr -d ' ')" 0 "base check leaves the tree as it was"
+echo '// touch' >> lib.js && git commit -qam touch
+echo '{}' > "$T/h2.json"
+check "$(h6 h2)" 0 "named test re-run by the harness"
+check "$(grep -cE 'verifier|auditor' "$T/h2.json.calls" 2>/dev/null; true)" 0 "no verifier, audit reused (claim and test unchanged)"
+echo 'module.exports = 3;' > lib.js && git commit -qam break
+echo '{}' > "$T/h3.json"
+check "$(h6 h3)" 1 "targeted test red blocks"
+check "$(g6)" regressed "a red named test regresses the goal"
+check "$(cat "$T/h3.json.calls" 2>/dev/null | wc -l | tr -d ' ')" 0 "red round: no agent at all"
+# A proof that also passes on base is rejected without an auditor.
+cd "$T" && rm -rf h7 && mkdir h7 && cd h7 && git init -q -b main && git config user.email t@t && git config user.name t
+echo 'module.exports = 1;' > lib.js && git add . && git commit -qm base && git checkout -qb agmo/kb-7
+echo 'module.exports = 2;' > lib.js && mkdir tests && cp "$H/tests/y.test.js" tests/ && git add . && git commit -qm change
+node "$ENGINE" goals --repo . --ticket KB-6 --file "$T/g6.json" --state-dir "$T/st7" 2>/dev/null
+Z_OK='[{"command":"node --test --test-name-pattern=test_z tests/","output":"# pass 1\n# fail 0"}]'
+echo "{\"verifier\":{\"bash\":$Z_OK,\"out\":{\"items\":[{\"id\":\"G1\",\"status\":\"proven\",\"evidence\":\"ran\",\"test_ref\":\"test_z\"}]}}}" > "$T/h7.json"
+FAKE_CLAUDE_SCRIPT="$T/h7.json" CONVEYOR_REVIEW_TEST_CMD="node --test" CONVEYOR_REVIEW_TEST_FILTER="--test-name-pattern={name}" \
+  node "$ENGINE" run --repo . --base main --head HEAD --key agmo/kb-7 --ticket KB-6 --require-goals --state-dir "$T/st7" >/dev/null 2>&1
+check "$(node "$ENGINE" status --repo . --key agmo/kb-7 --state-dir "$T/st7" | status_of G1)" unproven "a test that passes on base proves nothing"
+check "$(calls auditor "$T/h7")" 0 "rejected by the base check, not the auditor"
 
 exit $fail
