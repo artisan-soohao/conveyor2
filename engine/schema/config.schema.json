@@ -218,7 +218,12 @@
       "additionalProperties": false,
       "properties": {
         "desktop": { "type": "boolean", "default": true },
-        "tracker_comment": { "type": "boolean", "default": true }
+        "tracker_comment": { "type": "boolean", "default": true },
+        "on_pr": {
+          "type": ["string", "null"],
+          "default": null,
+          "description": "Shell command run once when a run ends with a PR. It gets CONVEYOR_KEY, CONVEYOR_RUN_ID, CONVEYOR_PR_URL, CONVEYOR_STATUS, CONVEYOR_SUMMARY, CONVEYOR_REPO, CONVEYOR_PROJECT and CONVEYOR_BRANCH. Best effort, 30-second limit; a failure is recorded in run.json (pr_hook) and never fails the run."
+        }
       }
     },
 

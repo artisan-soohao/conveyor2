@@ -234,5 +234,13 @@ function finish(code, err) {
 
   const sent = notify.runFinished({ key: run.key, outcome, enabled: !(cfg.notify && cfg.notify.desktop === false) });
   update({ notified: sent });
-  process.exit(0);
+
+  const onPr = cfg.notify && cfg.notify.on_pr;
+  if (!onPr || !outcome.pr_url) process.exit(0);
+  notify.prHook({ command: onPr, run, outcome, cwd: run.repo }).then((hook) => {
+    update({ pr_hook: hook });
+    fs.writeSync(log, `[launcher] notify.on_pr ${hook && hook.error ? `failed: ${hook.error}` : `ran (exit ${hook && hook.code})`}\n`);
+  }, (e) => {
+    fs.writeSync(log, `[launcher] notify.on_pr failed: ${e && e.message}\n`);
+  }).finally(() => process.exit(0));
 }

@@ -70,7 +70,7 @@ function withDefaults(c, repo) {
   out.agents = { ...(out.agents || {}) };
   out.agents.models = { ...AGENT_MODELS, ...(out.agents.models || {}) };
   out.autonomy = { push: 'auto', pr: 'auto', ...(out.autonomy || {}) };
-  out.notify = { desktop: true, tracker_comment: true, ...(out.notify || {}) };
+  out.notify = { desktop: true, tracker_comment: true, on_pr: null, ...(out.notify || {}) };
   out.limits = { stop_file: '.conveyor/STOP', ...(out.limits || {}) };
   out.store = { runs: path.join(home(), 'runs', project), ...(out.store || {}) };
   out.store.runs = expand(out.store.runs);

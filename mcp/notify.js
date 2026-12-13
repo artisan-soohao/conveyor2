@@ -4,7 +4,7 @@
  * PowerShell, osascript on macOS, notify-send on Linux. Best effort: a missing
  * notifier never fails a run. CONVEYOR2_NO_NOTIFY=1 turns it off.
  */
-const { spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 const TITLES = {
   pr_opened: 'PR opened',
@@ -51,4 +51,47 @@ function runFinished({ key, outcome, enabled = true }) {
   try { return show(message({ key, outcome })); } catch { return false; }
 }
 
-module.exports = { runFinished, message, show };
+/*
+ * notify.on_pr: a shell command run once when a run ends with a PR (a Teams
+ * or Slack poster, say). It gets the details in CONVEYOR_* variables, never on
+ * the command line, so nothing needs quoting. Best effort and time-limited: a
+ * failing hook is recorded but never fails the run. On the time limit the
+ * whole process tree is killed (on Windows, killing only cmd.exe would leave
+ * the hook's own program running). Resolves to null when nothing ran.
+ */
+function prHook({ command, run, outcome, cwd, timeoutMs = 30000 }) {
+  if (!command || !outcome || !outcome.pr_url) return Promise.resolve(null);
+  const env = {
+    ...process.env,
+    CONVEYOR_KEY: run.key || run.id || '',
+    CONVEYOR_RUN_ID: run.id || '',
+    CONVEYOR_PR_URL: outcome.pr_url,
+    CONVEYOR_STATUS: outcome.status || '',
+    CONVEYOR_SUMMARY: String(outcome.summary || '').slice(0, 1000),
+    CONVEYOR_REPO: run.repo || '',
+    CONVEYOR_PROJECT: run.project || '',
+    CONVEYOR_BRANCH: run.branch || '',
+  };
+  return new Promise((resolve) => {
+    let child, timedOut = false, output = '';
+    const done = (res) => { clearTimeout(timer); resolve(res); };
+    try {
+      child = spawn(command, { shell: true, cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) { return resolve({ ran: false, code: null, error: e.message }); }
+    const keep = (d) => { output = (output + d).slice(-2000); };
+    child.stdout.on('data', keep);
+    child.stderr.on('data', keep);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true });
+      else try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { } }
+    }, timeoutMs);
+    child.on('error', (e) => done({ ran: false, code: null, error: e.message }));
+    child.on('close', (code) => {
+      if (timedOut) return done({ ran: true, code, error: `stopped after ${Math.round(timeoutMs / 1000)}s` });
+      done({ ran: true, code, error: code === 0 ? null : (output.trim().slice(-300) || `exit ${code}`) });
+    });
+  });
+}
+
+module.exports = { runFinished, prHook, message, show };
