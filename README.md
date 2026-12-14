@@ -10,7 +10,14 @@ Why it works the way it does: [DECISIONS.md](DECISIONS.md). How it works inside:
 
 ## Prerequisites
 
-- **Node 18+** and **git**. On Windows, **Git Bash** too (or set `CONVEYOR2_BASH` to `bash.exe`).
+| | Windows | macOS |
+|---|---|---|
+| Node 18+ and git | Node installer, Git for Windows | Homebrew (`brew install node git`) or nvm. Not the system Node with `sudo`: updates install without it |
+| Shell for project commands | **Git Bash** (comes with Git for Windows; or set `CONVEYOR2_BASH` to `bash.exe`) | built in |
+| Your project's tools (php, composer, npm, ...) | on PATH in Git Bash | on PATH in your Terminal (zsh); Conveyor reads your login shell's PATH |
+
+Both:
+
 - **Claude Code CLI** (`claude`), installed and logged in.
 - **A Jira MCP server in Claude Code's user scope** (`~/.claude.json`, as `claude mcp list`
   shows it). A server set up only in the desktop app's config can't be seen by background runs.
@@ -18,35 +25,61 @@ Why it works the way it does: [DECISIONS.md](DECISIONS.md). How it works inside:
   older `/v1/mcp` (Atlassian removes V1 on 2027-03-01). Nothing in Conveyor's config changes.
 - **To open PRs/MRs:** for GitHub, `gh` signed in (`gh auth login`). For GitLab, a GitLab MCP
   server with `create_merge_request`, also in user scope (no `glab` needed).
-- Read access to the private repo `artisan-soohao/conveyor2`.
+- **Read access to the private repo `artisan-soohao/conveyor2`**, with git able to fetch it
+  without a prompt: `gh auth login` then `gh auth setup-git` (or Git Credential Manager on
+  Windows). Install and auto-update both fetch from it.
 
 Cowork (Claude Desktop's isolated VM) is not supported: it can't reach your repos.
 
 ## Install
+
+Same two commands on Windows (PowerShell or Git Bash) and macOS (Terminal):
 
 ```bash
 npm install -g git+https://github.com/artisan-soohao/conveyor2.git
 conveyor2-mcp setup
 ```
 
-`setup` does three things, using full paths to `node` and the server:
+`setup` registers Conveyor with full paths to `node` and the server, so the apps' minimal PATH
+can't break it:
 
-- Registers the `conveyor` MCP server in Claude Code (`claude mcp add -s user`).
-- Adds it to Claude Desktop's `claude_desktop_config.json` (and backs that file up first).
-- Installs the read-only **conveyor-panel** plugin from this package's marketplace. It shows
-  your runs and slots beside the chat. Type `/conveyor` or `/conveyor-slots` to open it.
+- **Claude Code:** `claude mcp add -s user conveyor ...`
+- **Claude Desktop:** adds `conveyor` to `claude_desktop_config.json` (backed up first):
+  `%APPDATA%\Claude\` on Windows, `~/Library/Application Support/Claude/` on macOS.
+- **conveyor-panel** plugin (read-only): your runs and slots beside the chat; `/conveyor`,
+  `/conveyor-slots`.
 
 Options: `--code` or `--desktop` (one app only), `--default-repo <folder>` (the project Desktop
 uses when you don't name one), `--no-panel`, `--dry-run`. Install globally, not with `npx`.
 
-Then **restart the Claude app** (and any open Claude Code sessions).
+**Restart the Claude app**, fully: Windows, quit from the system tray icon; macOS, Cmd+Q (closing
+the window leaves it running). Restart open Claude Code sessions too.
 
 **Set up each project.** In the project, ask Claude to "set up Conveyor here" (`conveyor_init`).
 It writes `.conveyor/config.yml` from what it finds in the repo. Check the guesses, commit the
-file, then run `conveyor_doctor` until it says READY.
+file, then run `conveyor_doctor` until it says READY. A committed config works on every
+teammate's OS: use `slots.mirror`, `{engine}` and `{home}` instead of `robocopy` or
+`C:/Users/...` paths (doctor warns about those).
 
-**Update.** Run the same `npm install -g …` line again, then restart the Claude app. You don't
-need to run `setup` again. Runs already going finish on the old code.
+## Update
+
+**Automatic.** Each time the Claude app starts Conveyor, it checks `main` on GitHub (at most
+every 6 hours) and, if there is a newer commit, installs it in the background, with a desktop
+notification when done. The new code runs from the **next** app start, so it takes two restarts.
+No install starts while a run is active; a failed install is silent and retried later.
+
+**Now.** Run the install line again, then restart the Claude app. `setup` is not needed again.
+
+```bash
+npm install -g git+https://github.com/artisan-soohao/conveyor2.git
+```
+
+- **Installed commit:** `installed_sha` in `~/.conveyor2/update.json` (`conveyor2-mcp --version`
+  shows the package version, which does not change with every commit).
+- **Try a branch:** append `#<branch>` to the URL, and set `CONVEYOR2_NO_AUTOUPDATE=1` while
+  testing, or the next automatic update puts `main` back.
+- **Pin a version:** `CONVEYOR2_NO_AUTOUPDATE=1` stops checks and installs.
+- Runs already going finish on the old code.
 
 ## Configuration: `.conveyor/config.yml`
 
@@ -76,6 +109,7 @@ workspace:
   slots:
     count: 3                      # worktrees, so runs at once (1-10)
     copy: [.env]                  # copied from your checkout into each slot
+    mirror: [vendor]              # folders copied from your checkout before setup (fast copy per OS)
     setup: ["composer install"]   # run when a slot is built or a lockfile changes
     lockfiles: [composer.lock]
     stack: shop                   # ~/.conveyor2/stacks/shop.yml: repos whose local DBs follow the base branch
@@ -136,6 +170,8 @@ agents:
 | `stages.plan.approval` | `auto` | `gated` holds manual runs until you approve the plan. Scheduled runs never wait. |
 | `stages.implement.batch_files` | `8` | Large touch-sets are implemented in groups of this many files. |
 | `workspace.slots.count` | `3` | Worktrees per project, 1–10. |
+| `workspace.slots.mirror` | `[]` | Folders (`vendor`, `node_modules`) copied from your checkout into a slot before setup: robocopy on Windows, an APFS clone then rsync on macOS. |
+| `{engine}` / `{home}` | — | Filled in for `setup`, `prepare`, `env.set` and `notify.on_pr`: Conveyor's engine folder and your home folder, so a committed config has no machine paths. E.g. `bash "{engine}/bin/composer-install.sh" --no-optimize-autoloader`. |
 | `scm.base` / `scm.pr.target` | required / `base` | Where branches start and where MRs go. |
 
 ### When changes take effect
