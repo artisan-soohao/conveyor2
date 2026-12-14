@@ -73,6 +73,58 @@ function setEnvValues(file, values) {
   fs.writeFileSync(file, text);
 }
 
+const samePath = (a, b) => {
+  const n = p => path.resolve(String(p).replace(/[\\/]\.git$/, '')).replace(/\\/g, '/').replace(/\/+$/, '');
+  return process.platform === 'win32' ? n(a).toLowerCase() === n(b).toLowerCase() : n(a) === n(b);
+};
+
+/*
+ * Git refuses to check out a branch that another worktree of the repo holds. A worktree
+ * is stale when the repo still lists it but its folder is gone, or its folder belongs to
+ * another repo now (the project was moved, e.g. Herd/ -> Flock/, and the old slots point
+ * at the old .git). A stale one that holds `branch` and has no uncommitted work is
+ * unregistered (its folder is left on disk); one with work, or a live worktree of this
+ * repo, is reported by name and left alone.
+ * Returns [{ path, action: 'pruned' | 'unregistered' }].
+ */
+function releaseBranch(repo, branch, slotPath) {
+  git(['worktree', 'prune'], repo, { allowFail: true });   // folders that are gone
+  const common = path.resolve(repo, git(['rev-parse', '--git-common-dir'], repo));
+  const list = git(['worktree', 'list', '--porcelain'], repo, { allowFail: true }) || '';
+  const holders = list.split(/\r?\n\r?\n/).map(b => ({
+    path: (/^worktree (.+)$/m.exec(b) || [])[1],
+    branch: (/^branch (.+)$/m.exec(b) || [])[1],
+  })).filter(w => w.path && w.branch === `refs/heads/${branch}` && !samePath(w.path, slotPath) && !samePath(w.path, repo));
+  const done = [];
+  for (const w of holders) {
+    const admin = (fs.existsSync(path.join(common, 'worktrees')) ? fs.readdirSync(path.join(common, 'worktrees')) : [])
+      .map(id => path.join(common, 'worktrees', id))
+      .find(d => { try { return samePath(fs.readFileSync(path.join(d, 'gitdir'), 'utf8').trim(), w.path); } catch { return false; } });
+    if (!admin) continue;
+    if (!fs.existsSync(w.path)) { fs.rmSync(admin, { recursive: true, force: true }); done.push({ path: w.path, action: 'pruned' }); continue; }
+    // Its .git file: "gitdir: <admin dir>". Pointing anywhere else, the folder is another repo's now.
+    let points = null;
+    try { points = (/^gitdir:\s*(.+)$/m.exec(fs.readFileSync(path.join(w.path, '.git'), 'utf8')) || [])[1]; } catch { }
+    const live = points && samePath(path.resolve(w.path, points.trim()), admin);
+    if (live) {
+      const e = new Error(`branch ${branch} is checked out in another worktree of this repo, ${w.path}. ` +
+        'Switch that worktree to another branch (or remove it), then start the run again.');
+      e.code = 'BRANCH_IN_USE';
+      throw e;
+    }
+    const dirty = git(['--git-dir', admin, '--work-tree', w.path, 'status', '--porcelain'], repo, { allowFail: true });
+    if (dirty === null || dirty) {
+      const e = new Error(`branch ${branch} is held by a stale worktree, ${w.path} (it belongs to another copy of this repo now), ` +
+        `and it ${dirty ? 'has uncommitted changes' : 'could not be checked'}. Save or discard them, then delete ${admin} and start the run again.`);
+      e.code = 'BRANCH_IN_USE';
+      throw e;
+    }
+    fs.rmSync(admin, { recursive: true, force: true });
+    done.push({ path: w.path, action: 'unregistered' });
+  }
+  return done;
+}
+
 /* ------------------------------------------------------------------ built-in */
 
 function claimBuiltin(cfg, { task, branch, runDir }) {
@@ -136,6 +188,8 @@ function claimBuiltin(cfg, { task, branch, runDir }) {
     const remoteHas = hasRef(slotPath, `refs/remotes/${remote}/${branch}`);
     const localAhead = ownLocal && remoteHas && parseInt(git(['rev-list', '--count', `${remoteRef(cfg, branch)}..refs/heads/${branch}`], slotPath, { allowFail: true }) || '0', 10) > 0;
     git(['checkout', '--quiet', '--detach'], slotPath, { allowFail: true });
+    // A stale worktree (a moved project's old slot) may still hold the branch: free it, or say who holds it.
+    const released = releaseBranch(repo, branch, slotPath);
     if (remoteHas && !localAhead) git(['checkout', '--quiet', '-B', branch, remoteRef(cfg, branch)], slotPath);
     else if (ownLocal) git(['checkout', '--quiet', branch], slotPath);
     else git(['checkout', '--quiet', '-B', branch, remoteRef(cfg, cfg.scm.base)], slotPath);
@@ -177,7 +231,7 @@ function claimBuiltin(cfg, { task, branch, runDir }) {
         throw e;
       }
     }
-    return { ok: true, slot: picked.name, path: slotPath, branch, created, setup_ran: setupRan, prepared: (s.prepare || []).length, stack: stackRun, adopted_work: adopted };
+    return { ok: true, slot: picked.name, path: slotPath, branch, created, setup_ran: setupRan, prepared: (s.prepare || []).length, stack: stackRun, adopted_work: adopted, ...(released.length ? { released_worktrees: released } : {}) };
   } catch (e) {
     // Leave nothing half-claimed: free it, and force setup to run again next time.
     withLock(root, () => {
@@ -307,7 +361,7 @@ function isSafe(cfg, ws) {
   }
 }
 
-module.exports = { claim, release, status, isSafe };
+module.exports = { claim, release, status, isSafe, releaseBranch };
 
 if (require.main === module) {
   const a = process.argv.slice(2);
