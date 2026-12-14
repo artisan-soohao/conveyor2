@@ -99,6 +99,7 @@ const TOOLS = [
             slots: { type: 'integer', minimum: 1, maximum: 10 },
             test_command: { type: 'string' },
             test_cwd: { type: 'string' },
+            test_filter: { type: 'string', description: 'Appended to the test command to run one named test, with {name} filled in, e.g. --filter={name}.' },
             setup: { type: 'array', items: { type: 'string' } },
             mirror: { type: 'array', items: { type: 'string' }, description: 'Folders copied from the checkout into each slot before setup, e.g. vendor, node_modules.' },
             copy: { type: 'array', items: { type: 'string' } },
