@@ -63,7 +63,7 @@ function withDefaults(c, repo) {
   out.stages.plan = { approval: 'auto', approval_ttl_hours: 24, ...(out.stages.plan || {}) };
   out.stages.implement = { skill: null, ...(out.stages.implement || {}) };
   out.stages.review = { skill: null, max_fix_loops: 2, ...(out.stages.review || {}) };
-  out.stages.test = { infra_signatures: [], filter: null, ...(out.stages.test || {}) };
+  out.stages.test = { infra_signatures: [], filter: null, scope: 'related', files_per_run: null, ...(out.stages.test || {}) };
   out.runner = { pipeline: false, ...(out.runner || {}) };
 
   out.scheduler = { enabled: false, label: 'scheduled', status: 'To Do', interval_min: 15, max_parallel: 3, ...(out.scheduler || {}) };

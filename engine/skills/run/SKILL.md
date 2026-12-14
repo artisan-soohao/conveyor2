@@ -174,6 +174,15 @@ Don't redo what is already done:
 Plan approval resumes this way too (`plan_approved`): the approved plan is kept
 unless the ticket changed, so the run goes on to step 6 without stopping again.
 
+**Suite only** (`task.json` has `only: "suite"`, `resume_reason: suite_only`): a
+person asked to re-test the PR branch of a finished run, nothing more. Steps 0-2
+and 4 as above (the claim checks out the PR branch as it is on the remote), then
+`journal.js resume`: it prints `resume_at: SUITE` whatever changed since. Jump to
+step 9 and run it. **Change no code and no test**: no implementer, no test author,
+no review round (the journal's fix budget is spent, so a red suite goes to step 10).
+Then step 11 updates the existing PR (body, draft or not as step 11 says); never
+open a second PR.
+
 ## 0-3. Open: launch check, preflight, task, rule-based classify
 
 One call does the opening steps (launch check, `journal.js init`, preflight, ticket
@@ -493,13 +502,27 @@ Never run `engine.js waive`: waiving is a human decision.
 
 ## 9. Run the suite
 
-Run `stages.test.command` from `stages.test.cwd` **directly with the Bash tool**
-(not inside a script, so the record-test hook sees it), with its output going to
-a file and only its end shown: a full suite's output would otherwise sit in this
-session's context for the rest of the run.
+The suite step runs **the task's own tests**, not the whole suite (`stages.test.scope`,
+default `related`; CI runs the whole suite on the PR). Which tests is decided by
+rule, never by you: get the command first.
 
 ```bash
-<stages.test.command> > "$CONVEYOR2_RUN_DIR/suite.out" 2>&1; echo "exit=$?"; tail -n 60 "$CONVEYOR2_RUN_DIR/suite.out"
+node "$E/skills/run/lib/suite-cmd.js" --repo "$SLOT" --base "$(git -C "$SLOT" merge-base HEAD <remote>/<scm.base>)"
+```
+
+It prints `{ scope, files, command, cwd }`: the test files the branch adds or
+changes, plus those named in `goals.json`, and the command that runs just them.
+Exit 3 (no test file found): the task has no tests to show; step 10 with the reason
+"no test files for this task". Don't run the whole suite instead, and don't pick
+tests yourself.
+
+Run that `command` from `cwd` **directly with the Bash tool**, exactly as printed
+(not inside a script, so the record-test hook sees it), with its output going to
+a file and only its end shown: test output would otherwise sit in this session's
+context for the rest of the run.
+
+```bash
+<command> > "$CONVEYOR2_RUN_DIR/suite.out" 2>&1; echo "exit=$?"; tail -n 60 "$CONVEYOR2_RUN_DIR/suite.out"
 ```
 
 Then, with that exit code:
@@ -521,12 +544,12 @@ a mismatch counts as red.
   fail on base), and the last review JSON has `verdict: "pass"` with every goal
   `proven`. Any of these unmet: step 10, naming which.
 
-All met: `journal.js checkpoint SUITE '{"result":"green"}'`; step 10 is skipped;
+All met: `journal.js checkpoint SUITE '{"result":"green","scope":"<scope>","files":<files>}'`; step 10 is skipped;
 go to step 11 as **green**.
 
 Review not run (the journal has `review_unavailable`): the review conditions above
 don't apply, the others do. Green suite and nothing uncovered:
-`journal.js checkpoint SUITE '{"result":"green"}'`, then step 11 as **Review not run**.
+`journal.js checkpoint SUITE '{"result":"green","scope":"<scope>","files":<files>}'`, then step 11 as **Review not run**.
 Red suite or uncovered criteria: as above (step 8's loop needs a review, so out of
 review: step 10).
 

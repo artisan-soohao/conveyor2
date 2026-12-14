@@ -94,6 +94,7 @@ stages:
     batch_files: 8                # more source files than this = implement in groups (0 = never)
   test:
     command: "npm test"           # required
+    scope: related                # related (default): only the task's own test files; full: the whole command
 
 scheduler:
   enabled: false
@@ -158,7 +159,7 @@ agents:
 |---|---|
 | `conveyor_start` | Start a ticket (`KB-123`) or a plain-text task in the background. Resumes the ticket's stopped run, unless you pass `fresh: true`. |
 | `conveyor_status` | Show a run's stage, outcome, MR link and log, or list recent runs and the scheduler's health. |
-| `conveyor_resume` | Continue a stopped run from its last completed stage. |
+| `conveyor_resume` | Continue a stopped run from its last completed stage. With `only: "suite"`, re-run just the suite on a finished run's PR branch and update the PR. |
 | `conveyor_approve_plan` | Approve a plan that's waiting, in a `gated` project. |
 | `conveyor_poll` | Run the scheduler once now. |
 | `conveyor_doctor` | Check that this machine and project are ready for runs. |

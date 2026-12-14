@@ -207,6 +207,20 @@ console.log('\njournal.js checkpoint and resume (CLI)');
   const wrong = mkRun('kb-2-x', { task: { key: 'KB-2', resume: true, resume_of: 'kb-1-a' }, journal: {} });
   let refused = false; try { J(wrong, 'resume'); } catch (er) { refused = /is for KB-1, not KB-2/.test(String(er.stderr)); }
   check(refused, 'resume refuses another ticket\'s run');
+
+  // Suite only (conveyor_resume only: suite): straight to SUITE, even though the branch moved (h.txt above)
+  // and the config changed since; goals and review rounds come along; no fix budget left.
+  const cfgS = JSON.parse(JSON.stringify(cfg)); cfgS.stages.test.command = 'only my tests';
+  const s = mkRun('kb-1-s', { task: { resume: true, resume_of: 'kb-1-a', resume_reason: 'suite_only', only: 'suite' }, journal: { workspace: ws }, cfgOver: cfgS });
+  const outS = JSON.parse(J(s, 'resume'));
+  const js = readJ(path.join(s, 'journal.json'));
+  check(outS.resume_at === 'SUITE' && outS.step === 9 && outS.only === 'suite' && outS.kept.join() === 'CLASSIFY,PLAN,IMPLEMENT,TESTS,GOALS',
+    'suite only: resume at SUITE (step 9) with every earlier stage kept, though the branch and config changed', JSON.stringify(outS));
+  check(['goals.json', 'review-r1.json', 'plan.json'].every(f => fs.existsSync(path.join(s, f))), 'suite only: goals, review rounds and plan are copied', JSON.stringify(outS.copied));
+  check(js.suite_only === true && js.fix_loops_used === 2, 'suite only: marked, and the fix budget is spent (a red suite cannot change code)', JSON.stringify({ so: js.suite_only, used: js.fix_loops_used }));
+  const after = mkRun('kb-1-s2', { task: { resume: true, resume_of: 'kb-1-s', resume_reason: 'interrupted' }, journal: { workspace: ws } });
+  JSON.parse(J(after, 'resume'));
+  check(!readJ(path.join(after, 'journal.json')).suite_only, 'an ordinary resume of a suite-only run is not suite only');
 }
 
 console.log('\nthe plan has one source: plan.json');
