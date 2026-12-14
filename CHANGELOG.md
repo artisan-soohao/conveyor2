@@ -2,6 +2,11 @@
 
 ## Unreleased: ready on macOS and Linux at install
 
+- **Review findings always get a fix round.** A run no longer goes to "needs help" with a code finding no
+  agent has worked on just because goals are also unproven. Only the engine's `env_problems` skips the
+  fix loop. A goal whose test merely skips in the verifier goes to the test author. Seen on TM-1601: a
+  SHOULD-FIX shipped open with 0 of 2 fix loops used.
+
 - **Project commands find their tools on macOS / Linux.** Claude Desktop starts Conveyor with a bare PATH and
   `bash -l` never reads zsh's startup files, where Homebrew, Herd and nvm put php, composer and node. Slot setup,
   prepare, the test probe and runs now use the user's login-shell PATH (asked once) plus the usual install folders

@@ -439,7 +439,9 @@ Each round:
 4. Exit 2 (no verdict: timeout, environment problem, engine error): code
    already exists, so step 10 with the engine's error as the reason. The same
    for exit 1 with non-empty `env_problems`: don't spend budget on a broken
-   environment.
+   environment. Only the engine's `env_problems` makes this call. Goals that are
+   `unproven` because their tests skipped in the verifier (an env flag, a missing
+   table or service) are not an environment verdict: they go through step 5.
 5. Exit 1 (blocked): the engine prints the report path, then one short line per
    blocker (`<ID> <kind> <status> <file:line> — <claim> | needs <proof> | evidence: ...`).
    Work from those lines. For one item in full: `node "$E/review/engine.js" show --json
@@ -453,6 +455,15 @@ Each round:
    - "auditor rejected the proof" → `conveyor-test-author` if the gap is in the
      test, else `conveyor-implementer`.
    One unit of budget per round. Out of budget: step 10.
+
+   **Every finding gets a fix round.** A blocked review that lists both unproven
+   goals and an open finding (any severity) is still a fix round. Hand the finding
+   to its owner first, whatever you conclude about the goals. While budget remains,
+   don't go to step 10 with a listed finding that no agent has worked on.
+   Re-running the review on an unchanged HEAD, or with env vars the verifier won't
+   have, is not a round. A goal whose test only skips in the verifier goes to
+   `conveyor-test-author` to make the test run as-is. Never gate a test behind an
+   env flag.
 
 Never run `engine.js waive`: waiving is a human decision.
 
@@ -492,6 +503,8 @@ go to step 11 as **green**.
 ## 10. Stuck with code: draft PR "needs help"
 
 First: `node "$E/skills/run/lib/journal.js" set stage NEEDS_HELP` (conveyor_status shows it).
+Coming from step 8 with budget left, every finding in the last review has been through
+a fix round (step 8, "Every finding gets a fix round"); if not, go back and spend the round.
 
 The work must not be lost. Do step 11 with `draft = true`, title prefixed
 `[needs help]`, and a body that leads with **what is unproven or failing**: the
