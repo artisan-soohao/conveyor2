@@ -104,7 +104,9 @@
           "additionalProperties": false,
           "properties": {
             "target": { "type": "string", "description": "The only branch a PR may be opened into. Defaults to base." },
-            "reviewers": { "type": "array", "items": { "type": "string" } }
+            "reviewers": { "type": "array", "items": { "type": "string" } },
+            "draft": { "type": "boolean", "default": true,
+              "description": "Open every PR as a draft (default). false: a run with every goal proven and a green suite opens it ready for review; one with open items is still a draft." }
           }
         }
       }

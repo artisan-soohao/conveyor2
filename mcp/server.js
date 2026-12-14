@@ -71,7 +71,7 @@ const TOOLS = [
     name: 'conveyor_resume',
     description: 'Continue a run that stopped part-way (interrupted: usage limit, app closed, Claude exited; or env_failed/blocked after claiming its slot) from its last completed stage. ' +
       'Completed stages are skipped unless their inputs changed (the branch moved, the ticket was edited, or the config changed); work left in its slot is kept. ' +
-      'only: "suite" instead re-runs just the test suite on the PR branch of a run that ended needs_help or pr_opened, and updates that PR: no planning, no code changes, a red suite stays needs_help.',
+      'only: "suite" instead re-runs just the test suite on the PR branch of a run that ended needs_help or pr_opened, and updates that PR: no planning, no code changes; a red suite is listed in the PR as an open item.',
     inputSchema: { type: 'object', properties: { run_id: { type: 'string' }, only: { type: 'string', enum: ['suite'], description: 'suite: re-run only the suite on the PR branch.' } }, required: ['run_id'] },
   },
   {
@@ -208,7 +208,7 @@ const handlers = {
     if (!run_id) throw new Error('name the run to resume (run_id); conveyor_status lists recent runs.');
     const r = runs.resume(run_id, { only: only || null });
     if (only === 'suite') return `Re-running only the suite of ${r.key} as run ${r.id}, on the PR branch of run ${run_id}. ` +
-      'No planning and no code changes: green updates the PR, red stays needs_help. Follow it with conveyor_status.';
+      'No planning and no code changes: the PR is updated, and a red suite is listed there as an open item. Follow it with conveyor_status.';
     return `Resuming ${r.key} as run ${r.id}, from run ${run_id}${r.resume_from_stage ? ` (stopped at ${r.resume_from_stage})` : ''}. ` +
       'Completed stages are skipped unless the branch, ticket or config changed. Follow it with conveyor_status.';
   },
