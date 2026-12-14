@@ -362,8 +362,20 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     const fw2 = init({ repo: fr, answers: { test_command: 'make test' }, overwrite: true });
     check(!/^\s*filter:/m.test(fs.readFileSync(fw2.path, 'utf8')), 'a different test command drops the detected filter');
     fs.writeFileSync(path.join(fr, 'mobile', '.fvmrc'), '{"flutter":"3.24.0"}');
+    const initMod = require('../init.js');
+    initMod._setFindTool(name => (name === 'fvm' ? '/usr/local/bin/fvm' : null));
     f = detect(fr);
-    check(f.testCmd === 'fvm flutter test' && f.setup.includes('cd mobile && fvm flutter pub get'), 'an FVM-pinned Flutter app runs through fvm', JSON.stringify([f.testCmd, f.setup]));
+    check(f.testCmd === 'fvm flutter test' && f.setup.includes('cd mobile && fvm flutter pub get'), 'an FVM-pinned Flutter app runs through fvm when fvm is installed', JSON.stringify([f.testCmd, f.setup]));
+    check(f.guessed.some(x => /Flutter 3\.24\.0 pinned with FVM/.test(x)) && !f.questions.some(x => /fvm is not installed/.test(x)), 'the pinned version is named, with no question', f.guessed.join('; '));
+    initMod._setFindTool(() => null);
+    f = detect(fr);
+    check(f.testCmd === 'flutter test' && f.setup.includes('cd mobile && flutter pub get'), 'without fvm installed, a pinned app falls back to the flutter on PATH', JSON.stringify([f.testCmd, f.setup]));
+    check(f.questions.some(x => /pins Flutter 3\.24\.0, but fvm is not installed/.test(x)), 'and the user is asked about the ignored pin', f.questions.join('; '));
+    fs.rmSync(path.join(fr, 'mobile', '.fvmrc'));
+    fs.mkdirSync(path.join(fr, 'mobile', '.fvm'));
+    fs.writeFileSync(path.join(fr, 'mobile', '.fvm', 'fvm_config.json'), '{"flutterSdkVersion":"3.19.6"}');
+    check(JSON.stringify(initMod.fvmPin(path.join(fr, 'mobile'))) === '{"file":".fvm/fvm_config.json","version":"3.19.6"}', 'the older .fvm/fvm_config.json pin is read too', JSON.stringify(initMod.fvmPin(path.join(fr, 'mobile'))));
+    initMod._setFindTool(name => require('../../engine/lib/common').which(name));
 
     const dr = path.join(tmp, 'dart');
     fs.mkdirSync(dr, { recursive: true });
