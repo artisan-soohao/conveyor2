@@ -45,8 +45,12 @@ Then **restart the Claude app** (and any open Claude Code sessions).
 It writes `.conveyor/config.yml` from what it finds in the repo. Check the guesses, commit the
 file, then run `conveyor_doctor` until it says READY.
 
-**Update.** Run the same `npm install -g …` line again, then restart the Claude app. You don't
-need to run `setup` again. Runs already going finish on the old code.
+**Update.** The Conveyor pane shows when a newer version is out (Conveyor checks GitHub when it
+starts, at most every 6 hours; the pane's **Check** button checks now). Press **Update** to install
+it, then restart the Claude app when the pane asks. The install also refreshes the pane itself. It
+waits while a run is going. By hand: run the same `npm install -g …` line again, then restart the
+Claude app. You don't need to run `setup` again. Runs already going finish on the old code.
+`CONVEYOR2_NO_AUTOUPDATE=1` turns off the check at startup.
 
 ## Configuration: `.conveyor/config.yml`
 

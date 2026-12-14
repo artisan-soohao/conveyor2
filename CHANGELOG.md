@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased: update from the panel
+
+- **The Conveyor pane shows when an update is out, and installs it when you press Update.** When the MCP
+  server starts it checks GitHub's main (at most every 6 hours) and records the newest commit in
+  `~/.conveyor2/update.json` as `available_sha`. It no longer installs on its own. The pane shows
+  "update available" with **Update** and **Check** buttons, then "Installing…", then a prompt to restart
+  Claude once the install finished after the running server started (`updated_at` > `loaded_at`). The prompt
+  clears when a server of the new version starts.
+- **`node mcp/autoupdate.js check | install | status`**: what the pane's buttons run, with the node and script
+  path the server records as `runner` at startup. `install` refuses while a run is active, or while an install
+  is already going, and says why. The detached installer is the one that already existed. It now also
+  reinstalls the panel plugin from the new package and records `last_error` when npm fails, which the pane shows.
+
 ## Unreleased: ready on macOS and Linux at install
 
 - **Project commands find their tools on macOS / Linux.** Claude Desktop starts Conveyor with a bare PATH and

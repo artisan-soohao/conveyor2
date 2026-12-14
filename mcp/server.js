@@ -289,7 +289,7 @@ function handle(msg) {
 
 function serve() {
   scheduler.startLoop(() => resolveRepo());
-  try { require('./autoupdate').check({ runActive: () => runs.allRuns().map(runs.current).some(r => r.state === 'running' || r.state === 'starting') }); } catch { }
+  try { require('./autoupdate').onServerStart(); } catch { }
   const rl = readline.createInterface({ input: process.stdin });
   rl.on('line', line => {
     if (!line.trim()) return;

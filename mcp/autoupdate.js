@@ -1,17 +1,27 @@
 'use strict';
 /*
- * Self-update: when the MCP server starts, check GitHub for a newer main and
- * install it in the background. The new code runs from the NEXT launch.
+ * Updates, driven by the user from the Conveyor panel:
  *
- *   CONVEYOR2_NO_AUTOUPDATE=1   never check or install (also use to pin a version)
+ *   1. When the MCP server starts it checks GitHub for a newer main (at most once
+ *      per 6 h) and records it as available_sha. It installs nothing by itself.
+ *   2. The panel shows "update available" and its Update button runs
+ *      `node autoupdate.js install`, which starts the detached installer
+ *      (npm install -g of that commit, then a refresh of the panel plugin).
+ *   3. Once an install finished after the running server started (updated_at >
+ *      loaded_at), the panel asks the user to restart Claude so the new code loads.
+ *
+ *   CONVEYOR2_NO_AUTOUPDATE=1   no check at server start (the panel's buttons still work)
  *   CONVEYOR2_UPDATE_REPO       override the git URL
  *
- * State lives in ~/.conveyor2/update.json. Checks are throttled to one per 6h,
- * an install is skipped while a run is active, and every failure is silent.
- * Run as a script (`node autoupdate.js <sha> <url>`) it is the detached installer.
+ * State lives in ~/.conveyor2/update.json. At startup the server also records
+ * `runner` (its node and this script's path), so the panel knows what to run.
+ *
+ *   node autoupdate.js check     check now, ignoring the throttle; prints the status
+ *   node autoupdate.js install   start the installer for the newest main; prints the result
+ *   node autoupdate.js status    print the status
+ *   node autoupdate.js <sha> <url>   the detached installer itself
  */
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 
@@ -33,7 +43,23 @@ function remoteSha(url = URL) {
   return m ? m[1] : null;
 }
 
-/* Pure decision, so it can be tested without a network. */
+/*
+ * Pure: what the panel shows. The panel keeps its own copy (updateStatus in
+ * panel/hooks/register.tsx); keep the two in step.
+ *   installing  the installer is running
+ *   restart     an install finished after the running server started
+ *   available   main has a commit that is not installed (or the installed one is unknown)
+ *   current     nothing to do
+ */
+function status(state, now = Date.now()) {
+  const s = state || {};
+  if (s.installing_at && now - s.installing_at < LOCK_MS) return 'installing';
+  if (s.updated_at && s.loaded_at && s.updated_at > s.loaded_at) return 'restart';
+  if (s.available_sha && s.available_sha !== s.installed_sha) return 'available';
+  return 'current';
+}
+
+/* Pure: whether the Update button may start the installer now. */
 function decide({ state, remote, now, runActive }) {
   if (!remote) return 'skip';
   if (state.installing_at && now - state.installing_at < LOCK_MS) return 'skip';
@@ -42,33 +68,81 @@ function decide({ state, remote, now, runActive }) {
   return 'install';
 }
 
-function check({ runActive = () => false } = {}) {
-  if (process.env.CONVEYOR2_NO_AUTOUPDATE === '1') return false;
+/* At server start: note what this process loaded and how to run this script, then check (throttled). */
+function onServerStart() {
+  try { write({ loaded_at: Date.now(), loaded_sha: read().installed_sha || null, runner: { node: process.execPath, script: __filename } }); } catch { }
+  return check();
+}
+
+/* Records the newest main as available_sha. Never installs. */
+function check({ force = false } = {}) {
+  if (!force && process.env.CONVEYOR2_NO_AUTOUPDATE === '1') return false;
   try {
     const now = Date.now();
     const state = read();
-    if (state.checked_at && now - state.checked_at < THROTTLE_MS) return false;
+    if (!force && state.checked_at && now - state.checked_at < THROTTLE_MS) return false;
     const remote = remoteSha();
-    if (!remote) return false;
-    if (state.installed_sha === remote) { write({ checked_at: now }); return false; }
-    if (decide({ state, remote, now, runActive: runActive() }) !== 'install') return false;
-    write({ checked_at: now, installing_at: now });
-    const child = spawn(process.execPath, [__filename, remote, URL], { detached: true, stdio: 'ignore', windowsHide: true });
-    child.unref();
-    return true;
+    if (!remote) {
+      if (force) write({ checked_at: now, last_error: 'Could not reach the update repository.', last_error_at: now });
+      return false;
+    }
+    write({ checked_at: now, available_sha: remote, ...(force ? { last_error: null, last_error_at: null } : {}) });
+    return remote !== state.installed_sha;
   } catch { return false; }
+}
+
+function anyRunActive() {
+  try {
+    const runs = require('./runs');
+    return runs.allRuns().map(runs.current).some(r => r.state === 'running' || r.state === 'starting');
+  } catch { return false; }
+}
+
+/* The Update button: start the detached installer for the newest main. */
+function startInstall({ runActive = anyRunActive, remote = remoteSha, spawnInstaller = spawnDetached } = {}) {
+  const now = Date.now();
+  const state = read();
+  const sha = remote() || state.available_sha || null;
+  if (sha) write({ checked_at: now, available_sha: sha });
+  if (decide({ state, remote: sha, now, runActive: runActive() }) !== 'install') {
+    const reason = !sha ? 'Could not reach the update repository.'
+      : state.installing_at && now - state.installing_at < LOCK_MS ? 'An update is already installing.'
+      : state.installed_sha === sha ? 'Already up to date.'
+      : 'A Conveyor run is active; update once it ends.';
+    return { started: false, reason, sha };
+  }
+  write({ installing_at: now, last_error: null, last_error_at: null });
+  spawnInstaller(sha);
+  return { started: true, sha };
+}
+
+function spawnDetached(sha) {
+  const child = spawn(process.execPath, [__filename, sha, URL], { detached: true, stdio: 'ignore', windowsHide: true });
+  child.unref();
 }
 
 function install(sha, url) {
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const r = spawnSync(npm, ['install', '-g', `git+${url.replace(/^git\+/, '')}#${sha}`], { stdio: 'ignore', windowsHide: true, shell: process.platform === 'win32', timeout: 5 * 60 * 1000 });
+  const r = spawnSync(npm, ['install', '-g', `git+${url.replace(/^git\+/, '')}#${sha}`], { encoding: 'utf8', windowsHide: true, shell: process.platform === 'win32', timeout: 5 * 60 * 1000 });
   if (r.status === 0) {
-    write({ installed_sha: sha, installing_at: null, updated_at: Date.now() });
-    try { require('./notify').show({ title: 'Conveyor updated', body: `Installed ${sha.slice(0, 7)}. Takes effect the next time the app launches.`, url: null }); } catch { }
+    // The new package's panel: setup.js is read from disk only now, so this is the new copy.
+    try { require('./setup').setupPanel({}); } catch { }
+    write({ installed_sha: sha, available_sha: sha, installing_at: null, updated_at: Date.now() });
+    try { require('./notify').show({ title: 'Conveyor updated', body: `Installed ${sha.slice(0, 7)}. Restart Claude to load it.`, url: null }); } catch { }
   } else {
-    write({ installing_at: null, last_error_at: Date.now() });
+    const why = String(r.error ? r.error.message : (r.stderr || r.stdout || `npm exited ${r.status}`)).trim().split(/\r?\n/).slice(-3).join(' ');
+    write({ installing_at: null, last_error: `Install failed: ${why}`.slice(0, 500), last_error_at: Date.now() });
   }
 }
 
-module.exports = { check, decide, remoteSha };
-if (require.main === module) install(process.argv[2], process.argv[3]);
+module.exports = { check, decide, status, remoteSha, onServerStart, startInstall, read, LOCK_MS };
+
+if (require.main === module) {
+  const cmd = process.argv[2];
+  const out = o => process.stdout.write(JSON.stringify(o) + '\n');
+  if (cmd === 'check') { check({ force: true }); const s = read(); out({ status: status(s), ...s }); }
+  else if (cmd === 'install') out(startInstall());
+  else if (cmd === 'status') { const s = read(); out({ status: status(s), ...s }); }
+  else if (/^[0-9a-f]{40}$/.test(cmd || '')) install(cmd, process.argv[3] || URL);
+  else { console.error('usage: autoupdate.js check | install | status'); process.exit(1); }
+}

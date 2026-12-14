@@ -39,6 +39,19 @@ export type SlotView = {
   lastError: string | null
 }
 
+/** Conveyor's own update, read from ~/.conveyor2/update.json. */
+export type UpdateView = {
+  /** installing | restart (installed after the running server started) | available | current */
+  status: 'installing' | 'restart' | 'available' | 'current'
+  installedSha: string | null
+  availableSha: string | null
+  checkedAt: number | null
+  /** the last check or install failure, one line */
+  lastError: string | null
+  /** node and autoupdate.js as the running server recorded them; null before a server of this version started */
+  runner: { node: string; script: string } | null
+}
+
 /** What a run's card has expanded: its log or its plan. */
 export type Expanded = Record<string, 'log' | 'plan'>
 
@@ -49,6 +62,9 @@ declare module 'claude-code' {
       slots: Shaped<SlotView[]>
       expanded: Shaped<Expanded>
       checkedAt: Shaped<number>
+      update: Shaped<UpdateView | null>
+      /** the update action under way from this pane: check, install, or '' */
+      updateBusy: Shaped<'' | 'check' | 'install'>
     }
   }
 }

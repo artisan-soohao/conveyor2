@@ -1,8 +1,9 @@
 import { atom, read, update } from 'claude-code'
-/* Read-only: this pane displays Conveyor runs. It never approves, stops or changes anything. */
+/* Read-only for runs: this pane displays them and never approves, stops or changes one.
+ * Its one action is Conveyor's own update, which the user starts with the Update button. */
 import type { Register } from 'claude-code'
 
-import type { Expanded, RunView, SlotView } from '../types'
+import type { Expanded, RunView, SlotView, UpdateView } from '../types'
 
 const PANE = 'conveyor-runs'
 const TITLE = 'Conveyor'
@@ -17,6 +18,36 @@ const runsAtom = atom({ plugin: 'conveyor-panel', key: 'runs' } as const, [] as 
 const slotsAtom = atom({ plugin: 'conveyor-panel', key: 'slots' } as const, [] as SlotView[], { shape: 'slots-1' })
 const expandedAtom = atom({ plugin: 'conveyor-panel', key: 'expanded' } as const, {} as Expanded, { shape: 'expanded-1' })
 const checkedAtom = atom({ plugin: 'conveyor-panel', key: 'checkedAt' } as const, 0, { shape: 'checked-1' })
+const updateAtom = atom({ plugin: 'conveyor-panel', key: 'update' } as const, null as UpdateView | null, { shape: 'update-1' })
+const updateBusyAtom = atom({ plugin: 'conveyor-panel', key: 'updateBusy' } as const, '' as '' | 'check' | 'install', { shape: 'update-busy-1' })
+
+/* The installer's lock, as in mcp/autoupdate.js. */
+export const UPDATE_LOCK_MS = 10 * 60000
+
+/* Mirror of status() in mcp/autoupdate.js: keep the two in step. */
+export const updateStatus = (s: any, now: number): UpdateView['status'] => {
+  s = s || {}
+  if (s.installing_at && now - s.installing_at < UPDATE_LOCK_MS) return 'installing'
+  if (s.updated_at && s.loaded_at && s.updated_at > s.loaded_at) return 'restart'
+  if (s.available_sha && s.available_sha !== s.installed_sha) return 'available'
+  return 'current'
+}
+
+/* update.json as the pane shows it; null when Conveyor never checked. */
+export const updateView = (s: any, now: number): UpdateView | null => {
+  if (!s || typeof s !== 'object' || !Object.keys(s).length) return null
+  const runner = s.runner && typeof s.runner.node === 'string' && typeof s.runner.script === 'string' ? { node: s.runner.node, script: s.runner.script } : null
+  return {
+    status: updateStatus(s, now),
+    installedSha: s.installed_sha || null,
+    availableSha: s.available_sha || null,
+    checkedAt: Number(s.checked_at) || null,
+    lastError: s.last_error || null,
+    runner,
+  }
+}
+
+const short = (sha: string | null) => (sha ? sha.slice(0, 7) : 'unknown')
 
 /* The run skill's stages, grouped into the steps the pane shows. */
 export const STEPS: { label: string; stages: string[] }[] = [
@@ -266,9 +297,51 @@ async function scanSlots($: any): Promise<SlotView[]> {
   return out
 }
 
+async function scanUpdate($: any): Promise<UpdateView | null> {
+  const home = (await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))
+  if (!home) return null
+  return updateView(await readJson($, `${sep(fwd(home))}/.conveyor2/update.json`), Date.now())
+}
+
+/* Runs `node autoupdate.js <cmd>` as the running server recorded it; its last stdout line is JSON. */
+async function runUpdater($: any, cmd: 'check' | 'install'): Promise<any> {
+  const u = await read($, updateAtom)
+  if (!u || !u.runner) return { started: false, reason: 'Restart Claude once so Conveyor can record its updater, then try again.' }
+  await update($, updateBusyAtom, () => cmd)
+  try {
+    const r = await $.process.run([u.runner.node, u.runner.script, cmd], { timeoutMs: 60000 })
+    const last = String(r.stdout || '').trim().split(/\r?\n/).pop() || ''
+    try { return JSON.parse(last) } catch { return { started: false, reason: (r.stderr || last || `exit ${r.exitCode}`).trim().slice(0, 200) } }
+  } catch (err: any) {
+    return { started: false, reason: String((err && err.message) || err).slice(0, 200) }
+  } finally {
+    await update($, updateBusyAtom, () => '' as const)
+    await refresh($)
+  }
+}
+
+async function checkForUpdate($: any) {
+  const r = await runUpdater($, 'check')
+  if (r && r.status) $.ui.toast(r.status === 'available' ? `Conveyor update available: ${short(r.available_sha)}` : r.status === 'current' ? 'Conveyor is up to date.' : `Conveyor: ${r.status}`)
+  else if (r && r.reason) $.ui.toast(`Conveyor update check failed: ${r.reason}`)
+}
+
+async function installUpdate($: any) {
+  const r = await runUpdater($, 'install')
+  $.ui.toast(r && r.started ? `Installing Conveyor ${short(r.sha)}…` : `Conveyor update not started: ${(r && r.reason) || 'unknown reason'}`)
+}
+
 /* Only write when something changed, so the pane redraws on news alone. */
 async function refresh($: any) {
   try {
+    const upd = await scanUpdate($).catch(() => undefined)
+    if (upd !== undefined) {
+      const prev = await read($, updateAtom)
+      if (JSON.stringify(prev) !== JSON.stringify(upd)) {
+        await update($, updateAtom, () => upd)
+        if (upd && upd.status === 'restart' && prev && prev.status !== 'restart') $.ui.toast('Conveyor updated. Restart Claude to load the new version.')
+      }
+    }
     const next = await scan($).catch(() => null)
     if (next) {
       const prev = await read($, runsAtom)
@@ -486,6 +559,45 @@ export const register: Register = on => {
     }
 
 
+    const upd = await read($, updateAtom)
+    const busy = await read($, updateBusyAtom)
+    const updateBlock = upd && (
+      <Box flexDirection="column">
+        <Box flexDirection="row" justifyContent="space-between">
+          <Text
+            size="caption"
+            color={upd.status === 'available' ? 'suggestion' : upd.status === 'restart' ? 'warning' : undefined}
+            dimColor={upd.status === 'current'}
+          >
+            {upd.status === 'installing' ? `Installing Conveyor ${short(upd.availableSha)}…`
+              : upd.status === 'restart' ? `Conveyor ${short(upd.installedSha)} installed`
+              : upd.status === 'available' ? `Conveyor update available: ${short(upd.availableSha)}`
+              : `Conveyor ${short(upd.installedSha)} · up to date`}
+            {upd.checkedAt && upd.status !== 'restart' ? ` · checked ${new Date(upd.checkedAt).toTimeString().slice(0, 5)}` : ''}
+          </Text>
+          <Box flexDirection="row" gap={1}>
+            {upd.status === 'available' && (
+              <Button key="update-install" label={busy === 'install' ? 'Starting…' : 'Update'} onPress={() => { if (!busy) return installUpdate($) }} />
+            )}
+            {(upd.status === 'current' || upd.status === 'available') && (
+              <Button key="update-check" label={busy === 'check' ? 'Checking…' : 'Check'} onPress={() => { if (!busy) return checkForUpdate($) }} />
+            )}
+          </Box>
+        </Box>
+        {upd.status === 'restart' && (
+          <Text color="warning" size="caption" wrap="wrap">
+            Restart to load it: quit and reopen Claude Desktop. In Claude Code, start a new session (or reconnect the conveyor server in /mcp).
+          </Text>
+        )}
+        {upd.status === 'available' && !upd.runner && (
+          <Text dimColor size="caption" wrap="wrap">Restart Claude once so the panel can install updates.</Text>
+        )}
+        {upd.lastError && upd.status !== 'installing' && (
+          <Text color="error" size="caption" wrap="wrap">{upd.lastError}</Text>
+        )}
+      </Box>
+    )
+
     const projects = [...new Set(slots.map(s => s.project))]
     const slotsBlock = projects.length > 0 && (
       <Box flexDirection="column">
@@ -517,6 +629,7 @@ export const register: Register = on => {
           </Text>
           <Button key="refresh" label="Refresh" onPress={() => refresh($)} />
         </Box>
+        {updateBlock}
         {runs.length === 0 && <Text dimColor>No Conveyor runs yet. Start one with conveyor_start.</Text>}
         {slotsBlock}
         {[...waiting, ...active].map(card)}
