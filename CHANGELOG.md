@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased: a moved project's old slots no longer block a run
+
+- **A branch held by a stale worktree is freed at claim** (`releaseBranch` in `engine/lib/slots.js`). When a
+  project folder is moved or renamed (e.g. `Herd/` to `Flock/`), its old slots stay registered as worktrees
+  and can still hold a task's branch, so git refuses to check it out in the new slot and the run ended
+  `env_failed`. Now, before the checkout: a worktree whose folder is gone is pruned; one whose `.git` points
+  at another copy of the repo and has no uncommitted work is unregistered (its folder stays on disk) and the
+  claim reports it as `released_worktrees`. One with uncommitted work, or a live worktree of this repo, is
+  named in a clear `BRANCH_IN_USE` error and left alone.
+
 ## Unreleased: test only what the task touched; re-run only the suite
 
 - **The suite step runs the task's own tests, not the whole suite** (`stages.test.scope`, default `related`).
