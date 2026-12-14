@@ -194,6 +194,24 @@ function claimBuiltin(cfg, { task, branch, runDir }) {
     else if (ownLocal) git(['checkout', '--quiet', branch], slotPath);
     else git(['checkout', '--quiet', '-B', branch, remoteRef(cfg, cfg.scm.base)], slotPath);
 
+    // Every claim, new or resumed: an existing task branch takes in the latest base (fetched above),
+    // so fixes and migrations merged since the branch was cut reach this slot before it runs.
+    // On conflict the merge is aborted and the branch is kept as it was.
+    let baseSync = 'fresh';
+    if (remoteHas || ownLocal) {
+      const behind = parseInt(git(['rev-list', '--count', `HEAD..${remoteRef(cfg, cfg.scm.base)}`], slotPath, { allowFail: true }) || '0', 10);
+      if (behind === 0) baseSync = 'up_to_date';
+      else {
+        const id = cfg.git_identity || {};
+        const who = [];
+        if (!git(['config', 'user.name'], slotPath, { allowFail: true }) || id.name) who.push('-c', `user.name=${id.name || 'Conveyor'}`);
+        if (!git(['config', 'user.email'], slotPath, { allowFail: true }) || id.email) who.push('-c', `user.email=${id.email || 'conveyor@localhost'}`);
+        const merged = git([...who, 'merge', '--no-edit', '--quiet', '-m', `Merge ${cfg.scm.base} into ${branch}`, remoteRef(cfg, cfg.scm.base)], slotPath, { allowFail: true });
+        if (merged === null) { git(['merge', '--abort'], slotPath, { allowFail: true }); baseSync = `conflict (${behind} base commits not merged)`; }
+        else baseSync = `merged ${behind} base commits`;
+      }
+    }
+
     // Dependencies: install on creation, and again whenever a lockfile changed.
     const lockHash = hashFiles(slotPath, s.lockfiles);
     const prev = loadState(root).slots[picked.name] || {};
@@ -218,8 +236,8 @@ function claimBuiltin(cfg, { task, branch, runDir }) {
       writeJson(stateFile(root), st);
     });
 
-    // A stack: first bring the shared local databases to the stack's base (a no-op unless a base moved).
-    const stackRun = s.stack ? stack.sync(s.stack, cfg) : null;
+    // A stack: every claim, pull each repo's base and migrate the shared local databases to it.
+    const stackRun = s.stack ? stack.sync(s.stack, cfg, { force: true }) : null;
 
     // Every claim: bring branch-dependent state (databases, caches) to this branch.
     const pv = { ...vars(cfg, picked.name), task, task_lower: String(task).toLowerCase(), branch };
@@ -231,7 +249,7 @@ function claimBuiltin(cfg, { task, branch, runDir }) {
         throw e;
       }
     }
-    return { ok: true, slot: picked.name, path: slotPath, branch, created, setup_ran: setupRan, prepared: (s.prepare || []).length, stack: stackRun, adopted_work: adopted, ...(released.length ? { released_worktrees: released } : {}) };
+    return { ok: true, slot: picked.name, path: slotPath, branch, created, setup_ran: setupRan, prepared: (s.prepare || []).length, stack: stackRun, adopted_work: adopted, base_sync: baseSync, ...(released.length ? { released_worktrees: released } : {}) };
   } catch (e) {
     // Leave nothing half-claimed: free it, and force setup to run again next time.
     withLock(root, () => {
