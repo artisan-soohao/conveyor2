@@ -2,6 +2,15 @@
 
 ## Unreleased: ready on macOS and Linux at install
 
+- **Review findings always get a fix round.** A run no longer goes to "needs help" with a code finding no
+  agent has worked on just because goals are also unproven. Only the engine's `env_problems` skips the
+  fix loop. A goal whose test merely skips in the verifier goes to the test author. Seen on TM-1601: a
+  SHOULD-FIX shipped open with 0 of 2 fix loops used.
+- **The fix-loop budget is recorded in skill runs.** Each review or suite fix round now writes
+  `fix_loops_used` to the journal before any agent runs, and is refused at `max_fix_loops`. Before, only
+  pipeline runs counted rounds in code; skill runs relied on the agent's memory, so the budget could be
+  skipped (TM-1601 recorded 0) or, in principle, exceeded until the 120-minute hard timeout.
+
 - **Project commands find their tools on macOS / Linux.** Claude Desktop starts Conveyor with a bare PATH and
   `bash -l` never reads zsh's startup files, where Homebrew, Herd and nvm put php, composer and node. Slot setup,
   prepare, the test probe and runs now use the user's login-shell PATH (asked once) plus the usual install folders
