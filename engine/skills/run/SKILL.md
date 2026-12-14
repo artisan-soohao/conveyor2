@@ -454,7 +454,8 @@ Each round:
      doesn't assert the scenario → `conveyor-test-author`
    - "auditor rejected the proof" → `conveyor-test-author` if the gap is in the
      test, else `conveyor-implementer`.
-   One unit of budget per round. Out of budget: step 10.
+   One unit of budget per round, spent as below before any agent is invoked.
+   Out of budget: step 10.
 
    **Every finding gets a fix round.** A blocked review that lists both unproven
    goals and an open finding (any severity) is still a fix round. Hand the finding
@@ -464,6 +465,17 @@ Each round:
    have, is not a round. A goal whose test only skips in the verifier goes to
    `conveyor-test-author` to make the test run as-is. Never gate a test behind an
    env flag.
+
+**Spending budget** (here and in step 9). The journal holds the count, so a
+resumed run carries it over and nobody has to keep it in their head:
+
+1. `node "$E/skills/run/lib/journal.js" read`, and take `fix_loops_used` (0 if absent).
+2. If it is already `stages.review.max_fix_loops` or more: out of budget, step 10.
+3. Otherwise `node "$E/skills/run/lib/journal.js" set fix_loops_used <used + 1>`, then
+   invoke the agents for the round.
+
+A round whose `set` was not run did not happen. Step 10 checks the recorded count, not
+your own memory of the rounds.
 
 Never run `engine.js waive`: waiving is a human decision.
 
@@ -490,8 +502,8 @@ Compare with the hook's own record (`journal.js read` → last `test_runs` entry
 a mismatch counts as red.
 
 - `infra`: step 10 (code exists) with the matched signature as the reason.
-- `assertion`: spend one unit of the shared budget and go back to step 8; out
-  of budget, step 10.
+- `assertion`: spend one unit of the shared budget ("Spending budget", step 8)
+  and go back to step 8; out of budget, step 10.
 - `green` is necessary, not sufficient. Also required: the test author's
   `uncovered[]` is empty (for `has_repro`, the regression test was verified to
   fail on base), and the last review JSON has `verdict: "pass"` with every goal
@@ -503,8 +515,9 @@ go to step 11 as **green**.
 ## 10. Stuck with code: draft PR "needs help"
 
 First: `node "$E/skills/run/lib/journal.js" set stage NEEDS_HELP` (conveyor_status shows it).
-Coming from step 8 with budget left, every finding in the last review has been through
-a fix round (step 8, "Every finding gets a fix round"); if not, go back and spend the round.
+Coming from step 8 or 9, check the journal's `fix_loops_used` against `max_fix_loops`.
+With budget left, every finding in the last review must have been through a fix round
+(step 8, "Every finding gets a fix round"); if not, go back and spend the round.
 
 The work must not be lost. Do step 11 with `draft = true`, title prefixed
 `[needs help]`, and a body that leads with **what is unproven or failing**: the
