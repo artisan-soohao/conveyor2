@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased: test only what the task touched; re-run only the suite
+
+- **The suite step runs the task's own tests, not the whole suite** (`stages.test.scope`, default `related`).
+  Which tests is decided by rule, not by the agent (`engine/skills/run/lib/suite-cmd.js`): the test files the
+  branch adds, changes or renames against the merge-base (committed, uncommitted or untracked), plus test files
+  named in `goals.json`. None found: needs help ("no test files for this task"), never a green whole-suite run.
+  PHP runners (phpunit, `artisan test`, pest) get one invocation per file, other runners all files at once
+  (`stages.test.files_per_run` overrides). `cd <dir> && <cmd>` and `stages.test.cwd` are honoured. In the
+  pipeline runner the command runs through bash, also on Windows. `scope: full` keeps the old behaviour; CI on
+  the PR still runs everything. Why: whole suites on a dev machine were slow and failed on services the slot
+  lacks (TM-1602: Feature suite cut off at 9%, 73 Unit failures from a missing redis-server) while the task's
+  own tests were green.
+- **`conveyor_resume` with `only: "suite"`** re-runs just the suite on the PR branch of a run that ended
+  `needs_help` or `pr_opened`, then updates that PR. No planning, no implement, no review round, no code
+  changes: every earlier stage is kept even if the config or branch changed, the fix budget is spent, so a red
+  suite stays `needs_help`. Only the ticket's latest run, and only one with a PR.
+
 ## Unreleased: review switch, an open PR means done
 
 - **Review switch, read live.** The pane has a `Review: on/off` button. It writes `~/.conveyor2/settings.json`

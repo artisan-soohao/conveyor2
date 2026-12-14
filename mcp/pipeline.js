@@ -24,9 +24,10 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
-const { readJson, writeJson, hiddenConsole, treeOpts } = require('../engine/lib/common');
+const { readJson, writeJson, hiddenConsole, treeOpts, bash } = require('../engine/lib/common');
 const claudeLib = require('../engine/lib/claude');
 const settings = require('../engine/lib/settings');
+const suiteCmd = require('../engine/skills/run/lib/suite-cmd');
 
 const IS_TEST_PATH = /(^|[\\/])(tests?|spec|__tests__|integration_test)[\\/]|[._-](test|spec)\.[a-z]+$|Test\.php$/i;
 
@@ -96,10 +97,12 @@ function nodeAsync(ctx, script, args, opts = {}) {
     child.on('close', code => resolve({ code, out, err }));
   });
 }
-function shellAsync(ctx, command, cwd, outFile) {
+/* withBash: run through bash (Git Bash on Windows), for commands built in sh syntax. */
+function shellAsync(ctx, command, cwd, outFile, { withBash = false } = {}) {
   return new Promise(resolve => {
     const fd = fs.openSync(outFile, 'w');
-    const child = spawn(command, hiddenConsole(treeOpts({ cwd, env: ctx.env, shell: true, stdio: ['ignore', fd, fd] })));
+    const opts = hiddenConsole(treeOpts({ cwd, env: ctx.env, stdio: ['ignore', fd, fd], ...(withBash ? {} : { shell: true }) }));
+    const child = withBash ? spawn(bash(), ['-c', command], opts) : spawn(command, opts);
     ctx.onChild(child);
     child.on('error', e => { fs.closeSync(fd); resolve({ code: null, error: e.message }); });
     child.on('close', code => { fs.closeSync(fd); resolve({ code }); });
@@ -192,7 +195,8 @@ async function reviewAndSuite(ctx) {
   };
 
   try {
-    let stage = j0.checkpoints && j0.checkpoints.REVIEW && j0.stage === 'SUITE' ? 'SUITE' : 'REVIEW';
+    // A suite-only re-run (conveyor_resume only: suite) starts at SUITE even with no REVIEW checkpoint (review was off).
+    let stage = j0.stage === 'SUITE' && ((j0.checkpoints && j0.checkpoints.REVIEW) || j0.suite_only) ? 'SUITE' : 'REVIEW';
     let lastReview = null, lastFile = null;
     for (;;) {
       if (ctx.stopped()) return writeOutcome(ctx, { status: 'stopped' });
@@ -234,8 +238,14 @@ async function reviewAndSuite(ctx) {
 
       // SUITE: run it here, so green is observed by code.
       journal(ctx, 'set', 'stage', 'SUITE');
+      // Only the task's own tests (stages.test.scope: related), chosen by rule; CI runs the whole suite.
+      const smb = git(ctx, ['merge-base', 'HEAD', baseRef]);
+      if (!smb.ok) return writeOutcome(ctx, { status: 'needs_help', reason: `no merge-base with ${baseRef}: ${smb.err}` });
+      const suite = suiteCmd.build({ repo: ctx.slot, base: smb.out, test, goals: readJson(path.join(ctx.runDir, 'goals.json'), null) });
+      if (!suite.command) return writeOutcome(ctx, { status: 'needs_help', reason: 'no test files for this task (stages.test.scope: related found none on the branch or in goals)' });
       const outFile = path.join(ctx.runDir, 'suite.out');
-      const s = await shellAsync(ctx, test.command, path.resolve(ctx.slot, test.cwd || '.'), outFile);
+      // the related command is built in sh syntax (quoting, a for loop): bash, also on Windows
+      const s = await shellAsync(ctx, suite.command, path.resolve(ctx.slot, suite.cwd || '.'), outFile, { withBash: suite.scope === 'related' });
       if (ctx.stopped()) return writeOutcome(ctx, { status: 'stopped' });
       const output = fs.existsSync(outFile) ? fs.readFileSync(outFile, 'utf8') : '';
       const cr = spawnSync(process.execPath, [path.join(ctx.engineDir, 'skills', 'run', 'lib', 'classify-red.js'),
@@ -244,9 +254,10 @@ async function reviewAndSuite(ctx) {
       const suiteTail = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').slice(-3000);
       if (verdict === 'infra') return writeOutcome(ctx, { status: 'needs_help', reason: 'the suite failed for an environment reason (infra signature)', suite_tail: suiteTail });
       if (verdict === 'assertion') {
+        if (j0.suite_only) return writeOutcome(ctx, { status: 'needs_help', reason: 'suite red on the PR branch (suite-only re-run: no fixes)', suite_tail: suiteTail });
         if (!spend()) return writeOutcome(ctx, { status: 'needs_help', reason: `suite red and fix budget (${maxLoops}) spent`, suite_tail: suiteTail });
         const bad = take('implementer', await callAgent(ctx, 'implementer', fixPrompt(ctx, 'implementer', [],
-          `The full test suite (${test.command}) is red after the review passed. Make it green without weakening a test. Its output ends:\n\`\`\`\n${suiteTail}\n\`\`\``)));
+          `The ${suite.scope === 'full' ? 'full test suite' : "task's own tests"} (${suite.command}) are red after the review passed. Make it green without weakening a test. Its output ends:\n\`\`\`\n${suiteTail}\n\`\`\``)));
         if (bad) return writeOutcome(ctx, { ...bad, suite_tail: suiteTail });
         stage = 'REVIEW'; continue;
       }
@@ -254,7 +265,7 @@ async function reviewAndSuite(ctx) {
       const j = readJson(path.join(ctx.runDir, 'journal.json'), {});
       const uncovered = (j.checkpoints && j.checkpoints.TESTS && j.checkpoints.TESTS.uncovered) || [];
       if (uncovered.length) return writeOutcome(ctx, { status: 'needs_help', reason: `suite green, but the test author left criteria uncovered: ${JSON.stringify(uncovered).slice(0, 300)}` });
-      journal(ctx, 'checkpoint', 'SUITE', JSON.stringify({ result: 'green', by: 'pipeline' }));
+      journal(ctx, 'checkpoint', 'SUITE', JSON.stringify({ result: 'green', scope: suite.scope, files: suite.files, by: 'pipeline' }));
       return writeOutcome(ctx, { status: 'green', review: lastFile, ...(unavailable ? { review_unavailable: unavailable } : {}) });
     }
   } catch (e) {

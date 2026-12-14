@@ -53,7 +53,7 @@ const FIELDS = {
   GOALS: ['review'],
 };
 /* Never carried over: this run's own. */
-const OWN = ['outcome', 'stage', 'run_id', 'stopped', 'workspace', 'guardrails_verified', 'guardrails_verified_at', 'test_runs', 'ticket_fp', 'ticket_key',
+const OWN = ['outcome', 'stage', 'run_id', 'stopped', 'suite_only', 'workspace', 'guardrails_verified', 'guardrails_verified_at', 'test_runs', 'ticket_fp', 'ticket_key',
   'resume', 'adopted_work', 'checkpoints', 'parked', 'parked_reason'];
 
 const readJson = (p, d) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return d; } };
@@ -165,6 +165,16 @@ function evaluate({ checkpoints, current, sourceConfigHash, dir, planApproved, u
   return { resume_at, kept, redo: redo ? [redo, ...redone.slice(1).map(s => ({ stage: s, reason: `after ${redo.stage}` }))] : [] };
 }
 
+/*
+ * conveyor_resume only: "suite" — run the suite again on what the branch holds now, nothing else.
+ * Every stage before SUITE that the source run completed is kept as it is, whatever changed since
+ * (config, ticket, branch head): the point is to re-test the PR branch, not to redo the work.
+ */
+function suiteOnly({ checkpoints }) {
+  const kept = STAGES.slice(0, STAGES.indexOf('SUITE')).filter(s => checkpoints[s]);
+  return { resume_at: 'SUITE', kept, redo: [{ stage: 'SUITE', reason: 'suite-only re-run' }, { stage: 'SHIP', reason: 'after SUITE' }] };
+}
+
 /* Artifacts in the run folder that belong to a stage. */
 function artifactsFor(stage, files) {
   if (stage === 'CLASSIFY') return files.filter(f => f === 'classify.json');
@@ -261,5 +271,5 @@ function ticketSource(runsDir, key) {
     config: runDir ? readJson(path.join(runDir, 'resolved-config.json'), null) : null };
 }
 
-module.exports = { STAGES, STEP, configHash, ticketFingerprint, headOf, headStill, checkpointsOf, findSource, evaluate, carryOver,
+module.exports = { STAGES, STEP, configHash, ticketFingerprint, headOf, headStill, checkpointsOf, findSource, evaluate, suiteOnly, carryOver,
   readPlan, writePlan, ticketJournalPath, ticketSource };

@@ -40,7 +40,7 @@ check(JSON.stringify(r.implementer.map(b => b.id)) === '["F1","G1","G4"]', 'sour
 check(JSON.stringify(r.test_author.map(b => b.id)) === '["F2","G2","G3","G5"]', 'test findings, missing/unrun/rejected/base-green proofs go to the test author', r.test_author.map(b => b.id));
 
 // ---------- a project, its remote, a slot ----------
-function setup(name, extraCfg = {}) {
+function setup(name, extraCfg = {}, { noTests = false } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `conveyor2-pipe-${name}-`));
   const remote = path.join(tmp, 'remote.git');
   g(['init', '-q', '--bare', '-b', 'main', remote], tmp);
@@ -51,7 +51,10 @@ function setup(name, extraCfg = {}) {
   fs.writeFileSync(path.join(slot, 'f.js'), 'a\n'); g(['add', '.'], slot); g(['commit', '-qm', 'base'], slot);
   g(['remote', 'add', 'origin', remote], slot); g(['push', '-q', 'origin', 'main'], slot); g(['fetch', '-q', 'origin'], slot);
   g(['checkout', '-qb', 'conveyor/kb-9'], slot);
-  fs.writeFileSync(path.join(slot, 'f.js'), 'b\n'); g(['commit', '-qam', 'conveyor: KB-9 implement'], slot);
+  fs.writeFileSync(path.join(slot, 'f.js'), 'b\n');
+  // the task's own test: the suite step runs only test files the branch adds or changes
+  if (!noTests) { fs.mkdirSync(path.join(slot, 'test')); fs.writeFileSync(path.join(slot, 'test', 'f.test.js'), 'ok\n'); }
+  g(['add', '-A'], slot); g(['commit', '-qm', 'conveyor: KB-9 implement'], slot);
   const runDir = path.join(tmp, 'run'); fs.mkdirSync(runDir);
   const cfg = { project: { repo: slot }, limits: { stop_file: '.conveyor/STOP' }, store: { runs: path.join(tmp, 'runs') },
     scm: { remote: 'origin', base: 'main' }, agents: { models: { implementer: 'sonnet', test_author: 'sonnet' } },
@@ -120,6 +123,37 @@ async function runPipeline(s, scripts, opts = {}) {
     check(dec.length === 1 && dec[0].by === 'test_author', 'agent decisions appended to decisions.json', dec);
     check(/fix|round 2/.test(g(['log', '-3', '--format=%s'], s.slot)), 'the fix was committed as a round', g(['log', '-3', '--format=%s'], s.slot));
     check(g(['status', '--porcelain'], s.slot) === '', 'slot left clean');
+  }
+
+  // ---------- suite scope: only the task's own tests ----------
+  console.log('suite scope');
+  {
+    const s = setup('scope', { stages: { review: { max_fix_loops: 2 }, test: { command: 'node -e "console.log(process.argv.slice(1).join(\',\'))"' } } });
+    const { res, j } = await runPipeline(s, [PROVEN]);
+    const ran = fs.readFileSync(path.join(s.runDir, 'suite.out'), 'utf8');
+    check(res.status === 'green' && /test\/f\.test\.js/.test(ran) && j.checkpoints.SUITE.scope === 'related'
+      && JSON.stringify(j.checkpoints.SUITE.files) === '["test/f.test.js"]', 'related (default): the command gets only the branch\'s test files', { res, ran, suite: j.checkpoints.SUITE });
+  }
+  {
+    const s = setup('scope-none', {}, { noTests: true });
+    const { res } = await runPipeline(s, [PROVEN]);
+    check(res.status === 'needs_help' && /no test files for this task/.test(res.reason), 'no test file on the branch: needs_help, not a green whole-suite run', res);
+  }
+  {
+    const s = setup('scope-full', { stages: { review: { max_fix_loops: 2 }, test: { command: 'node -e "console.log(\'args:\' + process.argv.length)"', scope: 'full' } } }, { noTests: true });
+    const { res, j } = await runPipeline(s, [PROVEN]);
+    const ran = fs.readFileSync(path.join(s.runDir, 'suite.out'), 'utf8');
+    check(res.status === 'green' && /args:1/.test(ran) && j.checkpoints.SUITE.scope === 'full', 'scope: full runs the command as configured', { res, ran });
+  }
+
+  // ---------- suite only (conveyor_resume only: suite) ----------
+  {
+    const s = setup('suite-only', { stages: { review: { max_fix_loops: 2 }, test: { command: 'node -e "process.exit(1)"' } } });
+    const jp = path.join(s.runDir, 'journal.json');
+    fs.writeFileSync(jp, JSON.stringify({ ...readJson(jp), stage: 'SUITE', suite_only: true, fix_loops_used: 2 }));
+    const { res, agents } = await runPipeline(s, [PROVEN]);
+    check(res.status === 'needs_help' && /suite-only re-run/.test(res.reason) && agents.length === 0 && !fs.existsSync(path.join(s.runDir, 'review-r1.json')),
+      'suite only: starts at SUITE without a review, a red suite is needs_help, no agent touches the code', { res, agents: agents.length });
   }
 
   // ---------- out of budget ----------

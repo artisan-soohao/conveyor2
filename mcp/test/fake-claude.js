@@ -130,6 +130,10 @@ if (mode === 'limit') {
   process.exit(1);
 }
 if (process.env.CONVEYOR2_PIPELINE === '1') {
+  // The test author's test: SUITE runs only the task's own test files.
+  fs.mkdirSync(path.join(claim.path, 'test'), { recursive: true });
+  fs.writeFileSync(path.join(claim.path, 'test', `${task.key}.test.js`), "require('node:test')('ok', () => {});\n");
+  commit(`conveyor: ${task.key} tests`);
   // Goals for the review engine, then hand over at GOALS as the skill says (journal.js exits 5).
   const goals = path.join(runDir, 'goals.json');
   fs.writeFileSync(goals, JSON.stringify({ goals: [{ id: 'G1', claim: 'the file exists', proof: { type: 'test', detail: 'test_x' } }] }));

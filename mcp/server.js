@@ -70,8 +70,9 @@ const TOOLS = [
   {
     name: 'conveyor_resume',
     description: 'Continue a run that stopped part-way (interrupted: usage limit, app closed, Claude exited; or env_failed/blocked after claiming its slot) from its last completed stage. ' +
-      'Completed stages are skipped unless their inputs changed (the branch moved, the ticket was edited, or the config changed); work left in its slot is kept.',
-    inputSchema: { type: 'object', properties: { run_id: { type: 'string' } }, required: ['run_id'] },
+      'Completed stages are skipped unless their inputs changed (the branch moved, the ticket was edited, or the config changed); work left in its slot is kept. ' +
+      'only: "suite" instead re-runs just the test suite on the PR branch of a run that ended needs_help or pr_opened, and updates that PR: no planning, no code changes, a red suite stays needs_help.',
+    inputSchema: { type: 'object', properties: { run_id: { type: 'string' }, only: { type: 'string', enum: ['suite'], description: 'suite: re-run only the suite on the PR branch.' } }, required: ['run_id'] },
   },
   {
     name: 'conveyor_approve_plan',
@@ -140,7 +141,7 @@ function describeRun(r, detail) {
   if (r.resume_of) {
     const j = r.journal_resume || {};
     const at = j.resume_at || r.resume_from_stage;
-    const why = { usage_limit: 'after the usage limit reset', plan_approved: 'plan approved', scheduled_interrupted: 'scheduled run, interrupted' }[r.resume_reason] || '';
+    const why = { usage_limit: 'after the usage limit reset', plan_approved: 'plan approved', scheduled_interrupted: 'scheduled run, interrupted', suite_only: 'suite only' }[r.resume_reason] || '';
     let s = `  resumed: from ${r.resume_of}${at ? ` at ${at}` : ''}${why ? ` (${why})` : ''}`;
     if (j.redo && j.redo.length && j.redo[0].reason !== 'not completed') s += `; redoing ${j.redo[0].stage} on: ${j.redo[0].reason}`;
     lines.push(s);
@@ -203,9 +204,11 @@ const handlers = {
       'It will plan, implement, test, review and open a PR on its own. You will get a desktop notification when it finishes; ' +
       'use conveyor_status to follow it.';
   },
-  conveyor_resume({ run_id }) {
+  conveyor_resume({ run_id, only }) {
     if (!run_id) throw new Error('name the run to resume (run_id); conveyor_status lists recent runs.');
-    const r = runs.resume(run_id);
+    const r = runs.resume(run_id, { only: only || null });
+    if (only === 'suite') return `Re-running only the suite of ${r.key} as run ${r.id}, on the PR branch of run ${run_id}. ` +
+      'No planning and no code changes: green updates the PR, red stays needs_help. Follow it with conveyor_status.';
     return `Resuming ${r.key} as run ${r.id}, from run ${run_id}${r.resume_from_stage ? ` (stopped at ${r.resume_from_stage})` : ''}. ` +
       'Completed stages are skipped unless the branch, ticket or config changed. Follow it with conveyor_status.';
   },
