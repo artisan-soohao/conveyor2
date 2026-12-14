@@ -109,7 +109,7 @@ function doctor({ repo, runGuardrailSuite = true }) {
       'use {home} and {engine} instead of fixed paths, slots.mirror instead of robocopy/cp, and plain tool names (php, composer)');
   }
   // The tools those commands start, as a run will see them (macOS/Linux: the login shell's PATH).
-  const tools = ['php', 'composer', 'npm', 'pnpm', 'yarn', 'node', 'go', 'flutter', 'dart', 'python3', 'pytest', 'bundle'];
+  const tools = ['php', 'composer', 'npm', 'pnpm', 'yarn', 'node', 'go', 'flutter', 'fvm', 'dart', 'python3', 'pytest', 'bundle'];
   const needed = tools.filter(t => commands.some(c => new RegExp(`(^|[\\s;&|(])${t}(\\s|$)`).test(c)));
   const missing = needed.filter(t => sh(`command -v ${t}`, { timeout: 30000 }).status !== 0);
   if (missing.length) warn('tools', `not found by project commands: ${missing.join(', ')}`,

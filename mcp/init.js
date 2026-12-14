@@ -6,11 +6,24 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { git } = require('../engine/lib/common');
+const { git, which } = require('../engine/lib/common');
 const config = require('../engine/lib/config');
 
 const exists = (...p) => fs.existsSync(path.join(...p));
 const readText = (...p) => { try { return fs.readFileSync(path.join(...p), 'utf8'); } catch { return ''; } };
+// Where a tool is installed, or null. Tests replace it to control what is "installed".
+let findTool = name => which(name);
+
+// The FVM pin of a Flutter app folder: { file, version }, version '' when unreadable; null when not pinned.
+function fvmPin(dir) {
+  for (const [file, key] of [['.fvmrc', 'flutter'], [path.join('.fvm', 'fvm_config.json'), 'flutterSdkVersion']]) {
+    if (!fs.existsSync(path.join(dir, file))) continue;
+    let version = '';
+    try { version = String(JSON.parse(readText(dir, file))[key] || ''); } catch { /* pinned, version unknown */ }
+    return { file: file.replace(/\\/g, '/'), version };
+  }
+  return null;
+}
 
 function detect(repo) {
   const guessed = [], questions = [];
@@ -38,7 +51,7 @@ function detect(repo) {
   const inApp = (...p) => path.join(repo, app, ...p);
   const cd = app === '.' ? '' : `cd ${app} && `;
 
-  let testCmd = null, setup = [], lockfiles = [], stack = 'unknown';
+  let testCmd = null, filter = null, setup = [], lockfiles = [], stack = 'unknown';
   if (fs.existsSync(inApp('artisan'))) { stack = 'laravel'; testCmd = 'php artisan test'; }
   else if (fs.existsSync(inApp('composer.json'))) { stack = 'php'; testCmd = 'vendor/bin/phpunit'; }
   if (fs.existsSync(inApp('composer.lock'))) { setup.push(`${cd}composer install --no-interaction --no-progress`); lockfiles.push(path.posix.join(app, 'composer.lock')); }
@@ -55,15 +68,24 @@ function detect(repo) {
   if (!testCmd && fs.existsSync(inApp('go.mod'))) { stack = 'go'; testCmd = 'go test ./...'; setup.push(`${cd}go mod download`); lockfiles.push(path.posix.join(app, 'go.sum')); }
   if (!testCmd && fs.existsSync(inApp('pubspec.yaml'))) {
     // Flutter app/package (depends on the flutter SDK), or plain Dart. A project pinned with FVM
-    // (.fvmrc, or the older .fvm/fvm_config.json) runs its own Flutter version through `fvm`.
+    // (.fvmrc, or the older .fvm/fvm_config.json) runs its own Flutter version through `fvm`,
+    // but only where fvm is installed: otherwise every setup and test command would fail.
     const isFlutter = /^\s*flutter:\s*\r?\n\s+sdk:\s*flutter\b/m.test(readText(repo, app, 'pubspec.yaml'));
-    const fvm = isFlutter && (fs.existsSync(inApp('.fvmrc')) || fs.existsSync(inApp('.fvm', 'fvm_config.json')));
+    const pin = isFlutter ? fvmPin(path.join(repo, app)) : null;
+    const fvm = !!pin && !!findTool('fvm');
     const tool = isFlutter ? `${fvm ? 'fvm ' : ''}flutter` : 'dart';
+    const version = pin && pin.version ? `Flutter ${pin.version}` : 'a Flutter version';
     stack = isFlutter ? 'flutter' : 'dart';
     testCmd = `${tool} test`;
+    // One named test, for the review engine's own runs. Double quotes work in sh and cmd alike.
+    filter = '--plain-name "{name}"';
     setup.push(`${cd}${tool} pub get`);
     if (fs.existsSync(inApp('pubspec.lock'))) lockfiles.push(path.posix.join(app, 'pubspec.lock'));
-    if (fvm) guessed.push('Flutter version pinned with FVM: commands run through `fvm flutter`');
+    if (fvm) guessed.push(`${version} pinned with FVM (${pin.file}): commands run through \`fvm flutter\``);
+    else if (pin) {
+      guessed.push(`${pin.file} pins ${version}, but fvm is not installed: commands use the flutter on PATH`);
+      questions.push(`${pin.file} pins ${version}, but fvm is not installed, so runs use whatever \`flutter\` is on PATH. Install fvm and run conveyor_init again (overwrite: true) to use the pinned version, or keep the flutter on PATH.`);
+    }
     if (!fs.existsSync(inApp('test'))) questions.push(`No ${app === '.' ? '' : `${app}/`}test/ folder: \`${testCmd}\` has nothing to run. Add tests, or set stages.test.command.`);
   }
   if (!testCmd && (fs.existsSync(inApp('pyproject.toml')) || fs.existsSync(inApp('requirements.txt')))) { stack = 'python'; testCmd = 'pytest'; }
@@ -94,7 +116,7 @@ function detect(repo) {
     } else if (sqliteMemory) guessed.push('tests use SQLite in memory, so slots need no database of their own');
     else if (testingEnv) guessed.push('tests use .env.testing; check it does not point at your dev database');
   }
-  return { provider, base, protected: protectedB, app, stack, testCmd, probe, setup, mirror, lockfiles, copy, envSet, guessed, questions };
+  return { provider, base, protected: protectedB, app, stack, testCmd, filter, probe, setup, mirror, lockfiles, copy, envSet, guessed, questions };
 }
 
 const q = v => (v === null || v === undefined ? 'null' : /^[A-Za-z0-9_./-]+$/.test(String(v)) && !/^(true|false|null|\d+)$/.test(String(v)) ? String(v) : JSON.stringify(String(v)));
@@ -130,7 +152,7 @@ function toYaml(c) {
   L.push('', 'stages:', '  plan:', `    approval: ${c.planApproval}         # auto, or gated (wait for conveyor_approve_plan); scheduled runs are always auto`);
   L.push('  implement:', '    skill: null             # a skill with your coding standards, if you have one');
   L.push('  review:', '    skill: null             # a skill with your review standards, if you have one', '    max_fix_loops: 2');
-  L.push('  test:', `    command: ${q(c.testCmd)}`, `    cwd: ${q(c.app)}`, ...(c.probe ? [`    probe: ${q(c.probe)}     # conveyor_doctor runs this to prove the tests start`] : []), '    infra_signatures: []    # regexes that mean "environment broken", not "test failed"');
+  L.push('  test:', `    command: ${q(c.testCmd)}`, `    cwd: ${q(c.app)}`, ...(c.filter ? [`    filter: ${q(c.filter)}     # runs one named test ({name}); the review checks a goal's own test itself`] : []), ...(c.probe ? [`    probe: ${q(c.probe)}     # conveyor_doctor runs this to prove the tests start`] : []), '    infra_signatures: []    # regexes that mean "environment broken", not "test failed"');
   L.push('', 'notify:', '  desktop: true', '  tracker_comment: true', '');
   return L.join('\n');
 }
@@ -159,6 +181,8 @@ function init({ repo, answers = {}, overwrite = false }) {
     planApproval: a.plan_approval || 'auto',
     testCmd: a.test_command || d.testCmd,
     probe: a.test_probe || (a.test_command && a.test_command !== d.testCmd ? a.test_command : d.probe),
+    // The detected filter belongs to the detected command: a different test command drops it.
+    filter: a.test_filter || (a.test_command && a.test_command !== d.testCmd ? null : d.filter),
     app: a.test_cwd || d.app,
   };
   fs.mkdirSync(path.dirname(p), { recursive: true });
@@ -176,4 +200,4 @@ function init({ repo, answers = {}, overwrite = false }) {
   };
 }
 
-module.exports = { init, detect, toYaml };
+module.exports = { init, detect, toYaml, fvmPin, _setFindTool: f => { findTool = f; } };

@@ -79,6 +79,12 @@ next; check "$(proof "[$A_OK]" 'A::t1 ; B::t2')" unproven "multi-test ref: one n
 next; check "$(proof "[$A_OK,$B_BAD]" 'A::t1 ; B::t2')" unproven "multi-test ref: one failed"
 next; check "$(proof "[$A_FUMBLED,$A_OK]" 'A::t1')" proven "fumbled run then passing re-run counts"
 next; check "$(proof "[$A_OK]" 'A::t1')" proven "single test ref unchanged"
+F_OK='{"command":"flutter test test/cart_test.dart --plain-name \"adds item\"","output":"00:04 +3 ~1: All tests passed!"}'
+F_BAD='{"command":"flutter test test/cart_test.dart --plain-name \"adds item\"","output":"00:03 +2 -1: Some tests failed."}'
+F_NONE='{"command":"flutter test test/cart_test.dart --plain-name \"adds item\"","output":"No tests ran."}'
+next; check "$(proof "[$F_OK]" 'test/cart_test.dart::adds item')" proven "Flutter: All tests passed! counts as passed"
+next; check "$(proof "[$F_BAD]" 'test/cart_test.dart::adds item')" unproven "Flutter: Some tests failed. does not"
+next; check "$(proof "[$F_NONE]" 'test/cart_test.dart::adds item')" unproven "Flutter: No tests ran. does not"
 
 # 6. Harness-run tests (--test-filter): targeted run, base check, audit reuse, stop at first failure.
 H="$T/h6"; mkdir -p "$H" && cd "$H" && git init -q -b main && git config user.email t@t && git config user.name t
