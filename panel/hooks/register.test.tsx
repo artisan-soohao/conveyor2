@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { HEARTBEAT_STALE_MS, lostReason, slotStatus } from './register'
+import { HEARTBEAT_STALE_MS, UPDATE_LOCK_MS, lostReason, slotStatus, updateStatus } from './register'
 
 const PANE = {
   plugin: 'conveyor-panel',
@@ -208,4 +208,77 @@ test('a Refresh button re-reads runs and slots on demand and writes nothing', as
   expect(await ui.find({ type: 'Text', text: /checked \d\d:\d\d:\d\d/ })).toBeTruthy()
   expect(writes).toEqual([])
   await ui.unmount()
+})
+
+const UPD = 'C:/Users/me/.conveyor2/update.json'
+const A = 'a'.repeat(40)
+const B = 'b'.repeat(40)
+const RUNNER = { node: 'C:/node/node.exe', script: 'C:/npm/conveyor2-mcp/mcp/autoupdate.js' }
+
+test('updateStatus: installing, then restart, then available, else current', async () => {
+  const now = 1_000_000_000
+  expect(updateStatus({}, now)).toBe('current')
+  expect(updateStatus({ installed_sha: A, available_sha: A }, now)).toBe('current')
+  expect(updateStatus({ installed_sha: A, available_sha: B }, now)).toBe('available')
+  // an installed sha nobody recorded (a hand install) cannot be confirmed current
+  expect(updateStatus({ available_sha: B }, now)).toBe('available')
+  expect(updateStatus({ installed_sha: A, available_sha: B, installing_at: now - 1000 }, now)).toBe('installing')
+  // a lock left by a dead installer expires
+  expect(updateStatus({ installed_sha: A, available_sha: B, installing_at: now - UPDATE_LOCK_MS - 1 }, now)).toBe('available')
+  expect(updateStatus({ installed_sha: B, available_sha: B, updated_at: now - 10, loaded_at: now - 100 }, now)).toBe('restart')
+  expect(updateStatus({ installed_sha: B, available_sha: B, updated_at: now - 100, loaded_at: now - 10 }, now)).toBe('current')
+})
+
+test('an available update shows an Update button that starts the installer the server recorded', async ($, on) => {
+  const ran: string[][] = []
+  const toasts: string[] = []
+  FILES[UPD] = JSON.stringify({ installed_sha: A, available_sha: B, checked_at: Date.now(), runner: RUNNER })
+  try {
+    fakeDisk(on)
+    on('process.run', (_: any, e: any) => {
+      ran.push([...e.argv])
+      FILES[UPD] = JSON.stringify({ installed_sha: A, available_sha: B, installing_at: Date.now(), runner: RUNNER })
+      return { value: { exitCode: 0, stdout: JSON.stringify({ started: true, sha: B }) + '\n', stderr: '' } }
+    })
+    on('ui.toast', (_: any, e: any) => { toasts.push(e.text); return { value: undefined } })
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.command.run({ command: 'conveyor', args: '' } as any)
+
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    expect(await ui.find({ type: 'Text', text: /Conveyor update available: bbbbbbb/ })).toBeTruthy()
+    await ui.press({ type: 'Button', key: 'update-install' } as any)
+    expect(ran).toEqual([[RUNNER.node, RUNNER.script, 'install']])
+    expect(toasts.some(t => /Installing Conveyor bbbbbbb/.test(t))).toBe(true)
+    expect(await ui.find({ type: 'Text', text: /Installing Conveyor bbbbbbb/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Button', key: 'update-install' } as any)).toBeFalsy()
+    await ui.unmount()
+  } finally { delete FILES[UPD] }
+})
+
+test('after an install the pane asks for a restart', async ($, on) => {
+  const now = Date.now()
+  FILES[UPD] = JSON.stringify({ installed_sha: B, available_sha: B, updated_at: now - 1000, loaded_at: now - 60000, runner: RUNNER })
+  try {
+    fakeDisk(on)
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.command.run({ command: 'conveyor', args: '' } as any)
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    expect(await ui.find({ type: 'Text', text: /Conveyor bbbbbbb installed/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /Restart to load it/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Button', key: 'update-install' } as any)).toBeFalsy()
+    await ui.unmount()
+  } finally { delete FILES[UPD] }
+})
+
+test('up to date: a quiet line with a Check button', async ($, on) => {
+  FILES[UPD] = JSON.stringify({ installed_sha: A, available_sha: A, checked_at: Date.now(), runner: RUNNER })
+  try {
+    fakeDisk(on)
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.command.run({ command: 'conveyor', args: '' } as any)
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    expect(await ui.find({ type: 'Text', text: /Conveyor aaaaaaa · up to date/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Button', key: 'update-check' } as any)).toBeTruthy()
+    await ui.unmount()
+  } finally { delete FILES[UPD] }
 })
