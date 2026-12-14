@@ -24,7 +24,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
-const { readJson, writeJson, hiddenConsole } = require('../engine/lib/common');
+const { readJson, writeJson, hiddenConsole, treeOpts } = require('../engine/lib/common');
 const claudeLib = require('../engine/lib/claude');
 
 const IS_TEST_PATH = /(^|[\\/])(tests?|spec|__tests__)[\\/]|[._-](test|spec)\.[a-z]+$|Test\.php$/i;
@@ -86,7 +86,7 @@ function fixPrompt(ctx, role, items, extra) {
 // Runs a node script asynchronously (engine.js can take many minutes): { code, out }.
 function nodeAsync(ctx, script, args, opts = {}) {
   return new Promise(resolve => {
-    const child = spawn(process.execPath, [script, ...args], hiddenConsole({ cwd: opts.cwd || ctx.slot, env: ctx.env, stdio: ['ignore', 'pipe', 'pipe'] }));
+    const child = spawn(process.execPath, [script, ...args], hiddenConsole(treeOpts({ cwd: opts.cwd || ctx.slot, env: ctx.env, stdio: ['ignore', 'pipe', 'pipe'] })));
     ctx.onChild(child);
     let out = '', err = '';
     child.stdout.on('data', d => { out += d; });
@@ -98,7 +98,7 @@ function nodeAsync(ctx, script, args, opts = {}) {
 function shellAsync(ctx, command, cwd, outFile) {
   return new Promise(resolve => {
     const fd = fs.openSync(outFile, 'w');
-    const child = spawn(command, hiddenConsole({ cwd, env: ctx.env, shell: true, stdio: ['ignore', fd, fd] }));
+    const child = spawn(command, hiddenConsole(treeOpts({ cwd, env: ctx.env, shell: true, stdio: ['ignore', fd, fd] })));
     ctx.onChild(child);
     child.on('error', e => { fs.closeSync(fd); resolve({ code: null, error: e.message }); });
     child.on('close', code => { fs.closeSync(fd); resolve({ code }); });

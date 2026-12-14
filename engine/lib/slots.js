@@ -15,7 +15,11 @@
  * databases if missing and migrate them to the branch). A failing prepare frees
  * the slot but keeps its setup and the task's branch, so a retry starts there.
  * workspace.slots.stack names a stack (engine/lib/stack.js) whose shared local databases are
- * migrated to their base branch before prepare runs; {engine} in prepare is this engine's folder.
+ * migrated to their base branch before prepare runs.
+ * workspace.slots.mirror lists folders (vendor/, node_modules/) copied from your checkout into the
+ * slot with each OS's fast copy (robocopy, an APFS clone, rsync) before setup, whenever setup runs.
+ * In setup, prepare and env.set, {engine} is this engine's folder and {home} your home folder,
+ * so a config needs no machine-specific paths and works on Windows, macOS and Linux alike.
  *
  * workspace.provider: script hands all of this to a project's own pool
  * script instead (claim must print the slot path as its last line).
@@ -35,7 +39,8 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { readJson, writeJson, sh, git, withLock, fill, hashFiles } = require('./common');
+const os = require('os');
+const { readJson, writeJson, sh, git, withLock, fill, hashFiles, mirrorDir } = require('./common');
 const config = require('./config');
 const stack = require('./stack');
 
@@ -49,7 +54,7 @@ function loadState(root) { return readJson(stateFile(root), { slots: {} }); }
 
 function vars(cfg, slotName) {
   const n = (slotName.match(/(\d+)$/) || [])[1] || '0';
-  return { n, slot: slotName, project: cfg.project.slug };
+  return { n, slot: slotName, project: cfg.project.slug, engine: ENGINE_DIR.replace(/\\/g, '/'), home: os.homedir().replace(/\\/g, '/') };
 }
 
 function remoteRef(cfg, branch) { return `${cfg.scm.remote}/${branch}`; }
@@ -141,6 +146,10 @@ function claimBuiltin(cfg, { task, branch, runDir }) {
     let setupRan = false;
     if (created || !prev.setup_ok || prev.lock_hash !== lockHash) {
       const v = vars(cfg, picked.name);
+      for (const m of s.mirror || []) {
+        const r = mirrorDir(path.join(cfg.project.repo, m), path.join(slotPath, m), { timeout: SETUP_TIMEOUT });
+        if (!r.ok) throw new Error(`slot mirror failed: "${m}": ${r.detail}`);
+      }
       for (const cmd of s.setup || []) {
         const r = sh(fill(cmd, v), { cwd: slotPath, timeout: SETUP_TIMEOUT });
         if (r.status !== 0) {
@@ -159,7 +168,7 @@ function claimBuiltin(cfg, { task, branch, runDir }) {
     const stackRun = s.stack ? stack.sync(s.stack, cfg) : null;
 
     // Every claim: bring branch-dependent state (databases, caches) to this branch.
-    const pv = { ...vars(cfg, picked.name), task, task_lower: String(task).toLowerCase(), branch, engine: ENGINE_DIR.replace(/\\/g, '/') };
+    const pv = { ...vars(cfg, picked.name), task, task_lower: String(task).toLowerCase(), branch };
     for (const cmd of s.prepare || []) {
       const r = sh(fill(cmd, pv), { cwd: slotPath, timeout: PREPARE_TIMEOUT });
       if (r.status !== 0) {

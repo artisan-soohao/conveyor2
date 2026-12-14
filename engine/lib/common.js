@@ -72,6 +72,44 @@ function hiddenConsole(opts = {}) {
   return { ...opts, stdio, windowsHide: true };
 }
 
+/*
+ * macOS / Linux: the PATH project commands need. Claude Desktop starts the MCP
+ * server with a bare PATH, and `bash -l` does not read zsh's startup files,
+ * where Homebrew, Herd, nvm and friends put php, composer and node on a Mac.
+ * So ask the user's own login shell for its PATH once (what their Terminal
+ * sees), and add the folders installers usually use. Windows: unchanged.
+ * CONVEYOR2_NO_SHELL_PATH=1 skips asking the shell.
+ */
+function posixToolDirs(h = os.homedir()) {
+  return [
+    '/opt/homebrew/bin', '/opt/homebrew/sbin', '/usr/local/bin', '/usr/local/sbin',
+    path.join(h, 'Library', 'Application Support', 'Herd', 'bin'),   // Herd for macOS
+    path.join(h, '.config', 'herd-lite', 'bin'),                      // Herd Lite
+    path.join(h, '.composer', 'vendor', 'bin'), path.join(h, '.config', 'composer', 'vendor', 'bin'),
+    path.join(h, '.local', 'bin'), path.join(h, '.npm-global', 'bin'), path.join(h, '.volta', 'bin'),
+    path.join(h, 'go', 'bin'), '/usr/local/go/bin', path.join(h, 'fvm', 'default', 'bin'), path.join(h, 'flutter', 'bin'),
+    '/usr/bin', '/bin', '/usr/sbin', '/sbin',
+  ];
+}
+let toolPathCache;
+function toolPath() {
+  if (IS_WIN) return process.env.PATH || '';
+  if (toolPathCache !== undefined) return toolPathCache;
+  const parts = [];
+  if (process.env.CONVEYOR2_NO_SHELL_PATH !== '1') {
+    const shell = process.env.SHELL || (process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash');
+    try {
+      const r = spawnSync(shell, ['-ilc', 'printf "__CONVEYOR_PATH__%s__END__" "$PATH"'],
+        { encoding: 'utf8', timeout: 10000, stdio: ['ignore', 'pipe', 'ignore'] });
+      const m = /__CONVEYOR_PATH__(.*?)__END__/.exec(r.stdout || '');
+      if (m) parts.push(...m[1].split(':'));
+    } catch { /* fall back to the known folders */ }
+  }
+  parts.push(...(process.env.PATH || '').split(':'), ...posixToolDirs().filter(d => fs.existsSync(d)));
+  toolPathCache = Array.from(new Set(parts.filter(Boolean))).join(':');
+  return toolPathCache;
+}
+
 /* Run a shell command (sh syntax). Never throws; returns spawnSync's result. */
 function sh(cmd, opts = {}) {
   // -l: run project commands with the user's shell profile (e.g. Herd adds php there).
@@ -80,8 +118,49 @@ function sh(cmd, opts = {}) {
     encoding: 'utf8',
     timeout: opts.timeout || 120000,
     maxBuffer: 64 * 1024 * 1024,
-    env: { ...process.env, MSYS_NO_PATHCONV: '1', CHERE_INVOKING: '1', ...(opts.env || {}) },
+    env: { ...process.env, ...(IS_WIN ? {} : { PATH: toolPath() }), MSYS_NO_PATHCONV: '1', CHERE_INVOKING: '1', ...(opts.env || {}) },
   }));
+}
+
+/*
+ * Child processes that must be stoppable as a whole (claude and the MCP
+ * servers it starts, a hook and the program it runs). Windows: taskkill /T
+ * already ends the tree. Elsewhere the child leads its own process group
+ * (detached), so killTree can signal the whole group, not just the child.
+ */
+function treeOpts(opts = {}) { return IS_WIN ? opts : { ...opts, detached: true }; }
+function killTree(child, signal = 'SIGTERM') {
+  if (!child || child.pid == null || child.exitCode !== null) return;
+  if (IS_WIN) { spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], hiddenConsole({})); return; }
+  try { process.kill(-child.pid, signal); } catch { try { child.kill(signal); } catch { /* already gone */ } }
+}
+
+/*
+ * Mirror a folder (vendor/, node_modules/) from the checkout into a slot with
+ * the fast tool each OS has: robocopy (multi-threaded) on Windows; on macOS a
+ * copy-on-write clone (cp -c, instant on APFS) the first time and rsync after;
+ * on Linux cp --reflink=auto, then rsync. Without rsync it copies afresh.
+ * Returns { ok, skipped, detail }; never throws.
+ */
+function mirrorDir(src, dest, opts = {}) {
+  if (!fs.existsSync(src)) return { ok: true, skipped: true, detail: `${src} does not exist` };
+  const timeout = opts.timeout || 30 * 60 * 1000;
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  if (IS_WIN) {
+    const r = spawnSync('robocopy', [src, dest, '/MIR', '/MT:32', '/R:1', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP'],
+      hiddenConsole({ encoding: 'utf8', timeout, maxBuffer: 16 * 1024 * 1024 }));
+    // robocopy: 0-7 is success (what it copied), 8+ is failure.
+    return { ok: r.status !== null && r.status < 8, skipped: false, detail: `robocopy exited ${r.status}${r.error ? `: ${r.error.message}` : ''}` };
+  }
+  const q = p => `'${String(p).replace(/'/g, `'\\''`)}'`;
+  const fresh = process.platform === 'darwin'
+    ? `cp -Rc ${q(src)} ${q(dest)} 2>/dev/null || { rm -rf ${q(dest)}; cp -R ${q(src)} ${q(dest)}; }`
+    : `cp -R --reflink=auto ${q(src)} ${q(dest)} 2>/dev/null || { rm -rf ${q(dest)}; cp -R ${q(src)} ${q(dest)}; }`;
+  const cmd = fs.existsSync(dest)
+    ? `if command -v rsync >/dev/null 2>&1; then rsync -a --delete ${q(src + '/')} ${q(dest + '/')}; else rm -rf ${q(dest)} && { ${fresh}; }; fi`
+    : fresh;
+  const r = spawnSync('/bin/sh', ['-c', cmd], { encoding: 'utf8', timeout, maxBuffer: 16 * 1024 * 1024 });
+  return { ok: r.status === 0, skipped: false, detail: (r.stderr || '').trim().slice(-300) || `exit ${r.status}` };
 }
 
 function git(args, cwd, opts = {}) {
@@ -96,13 +175,13 @@ function git(args, cwd, opts = {}) {
  * Claude Desktop starts MCP servers with a minimal PATH. */
 function which(name, extra = []) {
   const exts = IS_WIN ? ['.exe', '.cmd', '.bat', ''] : [''];
-  const dirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  const dirs = (IS_WIN ? (process.env.PATH || '') : toolPath()).split(path.delimiter).filter(Boolean);
   const h = os.homedir();
   const common = IS_WIN
     ? [path.join(h, '.local', 'bin'), path.join(h, 'AppData', 'Roaming', 'npm'),
        'C:\\Program Files\\nodejs', 'C:\\Program Files\\GitHub CLI', 'C:\\Program Files\\Git\\cmd',
        path.join(h, 'AppData', 'Local', 'Programs', 'glab')]
-    : [path.join(h, '.local', 'bin'), '/usr/local/bin', '/opt/homebrew/bin', '/usr/bin', path.join(h, '.npm-global', 'bin')];
+    : posixToolDirs(h);
   for (const d of [...extra, ...dirs, ...common]) {
     for (const e of exts) {
       const p = path.join(d, name + e);
@@ -153,4 +232,4 @@ function hashFiles(root, files) {
   return h.digest('hex').slice(0, 12);
 }
 
-module.exports = { IS_WIN, hiddenConsole, home, expand, readJson, writeJson, bash, sh, git, which, projectSlug, slug, withLock, fill, hashFiles };
+module.exports = { IS_WIN, hiddenConsole, home, expand, readJson, writeJson, bash, sh, git, which, toolPath, treeOpts, killTree, mirrorDir, projectSlug, slug, withLock, fill, hashFiles };

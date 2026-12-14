@@ -27,7 +27,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
-const { hiddenConsole } = require('../engine/lib/common');
+const { hiddenConsole, treeOpts, killTree } = require('../engine/lib/common');
 
 const NO_WAIT = 'no-wait';
 const JUDGE_TIMEOUT_MS = 3 * 60000;
@@ -154,10 +154,9 @@ function claudeJudge({ cwd, model = 'sonnet', timeoutMs = JUDGE_TIMEOUT_MS } = {
       '--disallowedTools', 'Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Read,Glob,Grep,Task', '-p', judgePrompt(ticket, siblings)]);
     let out = '', done = false, child;
     const finish = r => { if (done) return; done = true; clearTimeout(timer); try { fs.unlinkSync(empty); } catch { } resolve(r); };
-    try { child = spawn(cmd, args, hiddenConsole({ cwd, shell, stdio: ['ignore', 'pipe', 'ignore'], env: process.env })); } catch (e) { return finish({ error: e.message }); }
+    try { child = spawn(cmd, args, hiddenConsole(treeOpts({ cwd, shell, stdio: ['ignore', 'pipe', 'ignore'], env: process.env }))); } catch (e) { return finish({ error: e.message }); }
     const timer = setTimeout(() => {
-      if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], hiddenConsole({}));
-      else try { child.kill(); } catch { }
+      killTree(child);
       finish({ error: 'the dependency judge timed out' });
     }, timeoutMs);
     child.stdout.on('data', d => { out += d; });

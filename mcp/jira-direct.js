@@ -29,7 +29,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
-const { home, hiddenConsole } = require('../engine/lib/common');
+const { home, hiddenConsole, treeOpts, killTree } = require('../engine/lib/common');
 
 const TIMEOUT_MS = 90 * 1000;
 // What mcp-remote prints when its cached token no longer works and it starts a browser sign-in.
@@ -91,12 +91,11 @@ function withServer(def, cwd, log, fn, timeoutMs) {
       if (!child || child.exitCode !== null) return;
       try { child.stdin.end(); } catch { }
       // The whole tree: node + mcp-remote may have children of its own (and a browser launcher).
-      if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], hiddenConsole({}));
-      else try { child.kill(); } catch { }
+      killTree(child);
     };
     const authError = () => finish({ error: 'Jira search needs a new sign-in: the MCP server\'s OAuth login has expired', auth: true });
     try {
-      child = spawn(def.command, def.args || [], hiddenConsole({ cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...(def.env || {}) }, shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(def.command) }));
+      child = spawn(def.command, def.args || [], hiddenConsole(treeOpts({ cwd, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...(def.env || {}) }, shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(def.command) })));
     } catch (e) { return finish({ error: `could not start the MCP server: ${e.message}`, fallback: true }); }
     timer = setTimeout(() => {
       log(`[direct] timed out after ${timeoutMs} ms`);

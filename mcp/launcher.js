@@ -18,7 +18,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
-const { readJson, writeJson, which, IS_WIN, hiddenConsole } = require('../engine/lib/common');
+const { readJson, writeJson, which, IS_WIN, hiddenConsole, toolPath, treeOpts, killTree } = require('../engine/lib/common');
 const slots = require('../engine/lib/slots');
 const notify = require('./notify');
 const { createFormatter } = require('./stream-log');
@@ -82,8 +82,10 @@ const SHIP_PROMPT = `Run the Conveyor 2 task in the run dir (${runDir}) using th
 
 // Tools installed after this process started (e.g. glab via winget) are not on
 // the inherited PATH; put the folders where they were found in front of it.
+// On macOS / Linux also the user's login-shell PATH (toolPath), so php, composer and node
+// installed through Homebrew, Herd or nvm are found by the run as they are in a Terminal.
 const toolDirs = ['git', 'gh', 'glab'].map(t => which(t)).filter(Boolean).map(p => path.dirname(p));
-const runPath = Array.from(new Set([...toolDirs, ...(process.env.PATH || '').split(path.delimiter)])).filter(Boolean).join(path.delimiter);
+const runPath = Array.from(new Set([...toolDirs, ...(IS_WIN ? (process.env.PATH || '') : toolPath()).split(path.delimiter)])).filter(Boolean).join(path.delimiter);
 
 const limitMin = (cfg.runner && cfg.runner.hard_timeout_minutes) || 120;
 
@@ -132,9 +134,7 @@ const fmt = createFormatter(s => fs.writeSync(log, s), s => { fs.writeSync(raw, 
 // what the STOP file and the hard timeout end.
 let current = null;
 const killCurrent = () => {
-  if (!current || current.exitCode !== null) return;
-  if (IS_WIN) spawnSync('taskkill', ['/PID', String(current.pid), '/T', '/F'], hiddenConsole({}));
-  else try { current.kill('SIGTERM'); } catch { }
+  killTree(current);
 };
 
 // One Claude session; resolves with its exit code (or the spawn error).
@@ -143,7 +143,7 @@ function session(prompt) {
     // CONVEYOR2_CLAUDE may point at a .js stand-in (tests) or a .cmd shim.
     const { cmd, args, shell } = require('./runs').claudeCommand(run.claude, sessionArgs(prompt));
     let child;
-    try { child = spawn(cmd, args, hiddenConsole({ cwd: run.repo, shell, stdio: ['ignore', 'pipe', log], env: childEnv })); }
+    try { child = spawn(cmd, args, hiddenConsole(treeOpts({ cwd: run.repo, shell, stdio: ['ignore', 'pipe', log], env: childEnv }))); }
     catch (e) { fs.writeSync(log, `\n[launcher] could not start claude: ${e.message}\n`); return resolve({ code: null, err: e }); }
     current = child;
     update({ claude_pid: child.pid });
