@@ -26,6 +26,7 @@ const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { readJson, writeJson, hiddenConsole, treeOpts } = require('../engine/lib/common');
 const claudeLib = require('../engine/lib/claude');
+const settings = require('../engine/lib/settings');
 
 const IS_TEST_PATH = /(^|[\\/])(tests?|spec|__tests__|integration_test)[\\/]|[._-](test|spec)\.[a-z]+$|Test\.php$/i;
 
@@ -171,6 +172,15 @@ async function reviewAndSuite(ctx) {
   const decisions = path.join(ctx.runDir, 'decisions.json');
   const spend = () => { used += 1; journal(ctx, 'set', 'fix_loops_used', String(used)); return used <= maxLoops; };
   const engine = path.join(ctx.engineDir, 'review', 'engine.js');
+  // Review the user switched off, or that could not run (its environment): unproven, not stuck.
+  // The suite still runs; a green suite ships a draft PR that says so, and the run ends done.
+  let unavailable = j0.review_unavailable || null;
+  const reviewUnavailable = (reason) => {
+    unavailable = reason;
+    journal(ctx, 'set', 'review_unavailable', reason);
+    journal(ctx, 'checkpoint', 'REVIEW', JSON.stringify({ verdict: 'unavailable', reason, by: 'pipeline' }));
+    return 'SUITE';
+  };
   const take = (role, res) => {
     if (res.usage_limit) return { status: 'usage_limit', limit: res.usage_limit };
     if (res.error) return { status: 'needs_help', reason: res.error };
@@ -187,6 +197,8 @@ async function reviewAndSuite(ctx) {
     for (;;) {
       if (ctx.stopped()) return writeOutcome(ctx, { status: 'stopped' });
       if (stage === 'REVIEW') {
+        // Read live before every round (first and each fix round): the pane's switch applies to runs in flight.
+        if (!settings.reviewEnabled(cfg.project && cfg.project.slug)) { stage = reviewUnavailable('review is switched off in Conveyor'); continue; }
         journal(ctx, 'set', 'stage', 'REVIEW');
         const n = fs.readdirSync(ctx.runDir).filter(f => /^review-r\d+\.json$/.test(f)).length + 1;
         commitIfDirty(ctx, `conveyor: ${ctx.key} round ${n}`);
@@ -200,12 +212,15 @@ async function reviewAndSuite(ctx) {
         if (ctx.stopped()) return writeOutcome(ctx, { status: 'stopped' });
         lastReview = readJson(jsonFile, null); lastFile = path.basename(jsonFile);
         if (r.code === 0) {
+          if (unavailable) { unavailable = null; journal(ctx, 'set', 'review_unavailable', 'null'); }
           journal(ctx, 'checkpoint', 'REVIEW', JSON.stringify({ verdict: 'pass', review: path.basename(jsonFile), by: 'pipeline' }));
           stage = 'SUITE'; continue;
         }
         if (r.code !== 1 || !lastReview || (lastReview.env_problems || []).length) {
-          return writeOutcome(ctx, { status: 'needs_help', reason: `review engine gave no verdict: ${((lastReview && lastReview.env_problems || []).join('; ') || r.err || '').trim().slice(-400)}`, review: lastReview ? path.basename(jsonFile) : null });
+          stage = reviewUnavailable(`review could not run: ${((lastReview && lastReview.env_problems || []).join('; ') || r.err || `exit ${r.code}`).trim().slice(-400)}`);
+          continue;
         }
+        if (unavailable) { unavailable = null; journal(ctx, 'set', 'review_unavailable', 'null'); }
         if (!spend()) return writeOutcome(ctx, { status: 'needs_help', reason: `fix budget (${maxLoops}) spent; still blocked: ${(lastReview.blockers || []).map(b => b.id).join(', ')}`, review: path.basename(jsonFile) });
         const byOwner = route(lastReview.blockers);
         for (const role of ['implementer', 'test_author']) {
@@ -240,7 +255,7 @@ async function reviewAndSuite(ctx) {
       const uncovered = (j.checkpoints && j.checkpoints.TESTS && j.checkpoints.TESTS.uncovered) || [];
       if (uncovered.length) return writeOutcome(ctx, { status: 'needs_help', reason: `suite green, but the test author left criteria uncovered: ${JSON.stringify(uncovered).slice(0, 300)}` });
       journal(ctx, 'checkpoint', 'SUITE', JSON.stringify({ result: 'green', by: 'pipeline' }));
-      return writeOutcome(ctx, { status: 'green', review: lastFile });
+      return writeOutcome(ctx, { status: 'green', review: lastFile, ...(unavailable ? { review_unavailable: unavailable } : {}) });
     }
   } catch (e) {
     if (e.stopped) return writeOutcome(ctx, { status: 'stopped' });
@@ -248,4 +263,19 @@ async function reviewAndSuite(ctx) {
   }
 }
 
-module.exports = { reviewAndSuite, route, owner, fixPrompt, agentDef, AGENT_SCHEMA };
+/*
+ * The run's last word, given an open PR. When review was switched off or could not run
+ * (journal review_unavailable) and the suite was green, a needs_help with a PR is done:
+ * the draft PR and the Jira comment carry the unproven goals for the human reviewer.
+ * A review that ran and rejected the work, or a red suite, keeps needs_help.
+ */
+function doneWithPr(outcome, j) {
+  if (!outcome || outcome.status !== 'needs_help' || !outcome.pr_url) return outcome;
+  const why = j && j.review_unavailable;
+  const suite = j && j.checkpoints && j.checkpoints.SUITE;
+  if (!why || !suite || (suite.result && suite.result !== 'green')) return outcome;
+  return { ...outcome, status: 'pr_opened', draft: true, review_unavailable: why,
+    summary: `${outcome.summary || 'PR opened'} (draft: review not run, ${why}; a human reviews it)` };
+}
+
+module.exports = { doneWithPr, reviewAndSuite, route, owner, fixPrompt, agentDef, AGENT_SCHEMA };

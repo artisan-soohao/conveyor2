@@ -1,6 +1,7 @@
 import { atom, read, update } from 'claude-code'
 /* Read-only for runs: this pane displays them and never approves, stops or changes one.
- * Its one action is Conveyor's own update, which the user starts with the Update button. */
+ * Its actions are Conveyor's own update (the Update button) and the Review switch, which
+ * writes ~/.conveyor2/settings.json; every run re-reads it before each review round. */
 import type { Register } from 'claude-code'
 
 import type { Expanded, RunView, SlotView, UpdateView } from '../types'
@@ -19,6 +20,7 @@ const slotsAtom = atom({ plugin: 'conveyor-panel', key: 'slots' } as const, [] a
 const expandedAtom = atom({ plugin: 'conveyor-panel', key: 'expanded' } as const, {} as Expanded, { shape: 'expanded-1' })
 const checkedAtom = atom({ plugin: 'conveyor-panel', key: 'checkedAt' } as const, 0, { shape: 'checked-1' })
 const updateAtom = atom({ plugin: 'conveyor-panel', key: 'update' } as const, null as UpdateView | null, { shape: 'update-1' })
+const reviewAtom = atom({ plugin: 'conveyor-panel', key: 'review' } as const, true as boolean, { shape: 'review-1' })
 const updateBusyAtom = atom({ plugin: 'conveyor-panel', key: 'updateBusy' } as const, '' as '' | 'check' | 'install', { shape: 'update-busy-1' })
 
 /* The installer's lock, as in mcp/autoupdate.js. */
@@ -46,6 +48,19 @@ export const updateView = (s: any, now: number): UpdateView | null => {
     runner,
   }
 }
+
+/* Mirror of reviewEnabled() in engine/lib/settings.js for every project: on unless switched off. */
+export const reviewOn = (s: any): boolean => {
+  const v = s && s.review
+  if (typeof v === 'boolean') return v
+  if (v && typeof v === 'object' && typeof v.enabled === 'boolean') return v.enabled
+  if (v === 'off') return false
+  return true
+}
+
+/* The settings CLI beside the updater: <pkg>/mcp/autoupdate.js → <pkg>/engine/lib/settings.js. */
+export const settingsScript = (updaterScript: string): string =>
+  fwd(updaterScript).replace(/\/mcp\/[^/]+$/, '/engine/lib/settings.js')
 
 const short = (sha: string | null) => (sha ? sha.slice(0, 7) : 'unknown')
 
@@ -320,6 +335,25 @@ async function runUpdater($: any, cmd: 'check' | 'install'): Promise<any> {
   }
 }
 
+async function scanReview($: any): Promise<boolean> {
+  const home = (await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))
+  return reviewOn(home ? await readJson($, `${sep(fwd(home))}/.conveyor2/settings.json`) : null)
+}
+
+/* Switch review for every project; runs in flight pick it up at their next review round. */
+async function setReview($: any, on: boolean) {
+  const u = await read($, updateAtom)
+  if (!u || !u.runner) { $.ui.toast('Restart Claude once so the panel can change Conveyor settings, then try again.'); return }
+  try {
+    const r = await $.process.run([u.runner.node, settingsScript(u.runner.script), 'set', 'review', on ? 'on' : 'off'], { timeoutMs: 30000 })
+    if (r.exitCode !== 0) throw new Error((r.stderr || r.stdout || `exit ${r.exitCode}`).trim())
+    await update($, reviewAtom, () => on)
+    $.ui.toast(on ? 'Review on: runs review from their next round.' : 'Review off: runs skip review from their next round; PRs open as drafts.')
+  } catch (err: any) {
+    $.ui.toast(`Review switch not saved: ${String((err && err.message) || err).slice(0, 200)}`)
+  }
+}
+
 async function checkForUpdate($: any) {
   const r = await runUpdater($, 'check')
   if (r && r.status) $.ui.toast(r.status === 'available' ? `Conveyor update available: ${short(r.available_sha)}` : r.status === 'current' ? 'Conveyor is up to date.' : `Conveyor: ${r.status}`)
@@ -342,6 +376,8 @@ async function refresh($: any) {
         if (upd && upd.status === 'restart' && prev && prev.status !== 'restart') $.ui.toast('Conveyor updated. Restart Claude to load the new version.')
       }
     }
+    const rev = await scanReview($).catch(() => null)
+    if (rev !== null && rev !== (await read($, reviewAtom))) await update($, reviewAtom, () => rev)
     const next = await scan($).catch(() => null)
     if (next) {
       const prev = await read($, runsAtom)
@@ -559,6 +595,7 @@ export const register: Register = on => {
     }
 
 
+    const reviewIsOn = await read($, reviewAtom)
     const upd = await read($, updateAtom)
     const busy = await read($, updateBusyAtom)
     const updateBlock = upd && (
@@ -627,7 +664,10 @@ export const register: Register = on => {
           {active.length} running · {waiting.length} waiting
           {checkedAt ? ` · checked ${new Date(checkedAt).toTimeString().slice(0, 8)}` : ''}
           </Text>
-          <Button key="refresh" label="Refresh" onPress={() => refresh($)} />
+          <Box flexDirection="row" gap={1}>
+            <Button key="review-switch" label={reviewIsOn ? 'Review: on' : 'Review: off'} onPress={() => setReview($, !reviewIsOn)} />
+            <Button key="refresh" label="Refresh" onPress={() => refresh($)} />
+          </Box>
         </Box>
         {updateBlock}
         {runs.length === 0 && <Text dimColor>No Conveyor runs yet. Start one with conveyor_start.</Text>}

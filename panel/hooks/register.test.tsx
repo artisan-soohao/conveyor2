@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { HEARTBEAT_STALE_MS, UPDATE_LOCK_MS, lostReason, slotStatus, updateStatus } from './register'
+import { HEARTBEAT_STALE_MS, UPDATE_LOCK_MS, lostReason, reviewOn, settingsScript, slotStatus, updateStatus } from './register'
 
 const PANE = {
   plugin: 'conveyor-panel',
@@ -281,4 +281,17 @@ test('up to date: a quiet line with a Check button', async ($, on) => {
     expect(await ui.find({ type: 'Button', key: 'update-check' } as any)).toBeTruthy()
     await ui.unmount()
   } finally { delete FILES[UPD] }
+})
+
+test('review switch: on unless settings.json switches it off', () => {
+  expect(reviewOn(null)).toBe(true)
+  expect(reviewOn({})).toBe(true)
+  expect(reviewOn({ review: false })).toBe(false)
+  expect(reviewOn({ review: { enabled: false } })).toBe(false)
+  expect(reviewOn({ review: true })).toBe(true)
+})
+
+test('the settings CLI sits beside the updater in the package', () => {
+  expect(settingsScript('C:\\npm\\node_modules\\@artisan\\conveyor2-mcp\\mcp\\autoupdate.js'))
+    .toBe('C:/npm/node_modules/@artisan/conveyor2-mcp/engine/lib/settings.js')
 })
