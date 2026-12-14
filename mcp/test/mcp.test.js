@@ -344,6 +344,29 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     const y = fs.readFileSync(w.path, 'utf8');
     check(y.includes('probe: "php vendor/bin/phpunit --list-tests"'), 'answering the same test command keeps the list-only probe', y.match(/probe: .*/));
     check(w.answers && w.answers.no_slot_database === true, 'init reports the answers it applied');
+
+    const fr = path.join(tmp, 'flutter');
+    fs.mkdirSync(path.join(fr, 'mobile', 'test'), { recursive: true });
+    g(['init', '-q'], fr);
+    fs.writeFileSync(path.join(fr, 'mobile', 'pubspec.yaml'), 'name: app\ndependencies:\n  flutter:\n    sdk: flutter\n');
+    fs.writeFileSync(path.join(fr, 'mobile', 'pubspec.lock'), '');
+    fs.writeFileSync(path.join(fr, 'mobile', '.env'), 'API_URL=http://localhost\n');
+    let f = detect(fr);
+    check(f.app === 'mobile' && f.stack === 'flutter' && f.testCmd === 'flutter test', 'a Flutter app in a subfolder is detected', JSON.stringify([f.app, f.stack, f.testCmd]));
+    check(f.setup.includes('cd mobile && flutter pub get') && f.lockfiles.includes('mobile/pubspec.lock'), 'Flutter slots run pub get, keyed on pubspec.lock', JSON.stringify([f.setup, f.lockfiles]));
+    check(!f.envSet && f.copy.includes('mobile/.env'), 'a Flutter app gets its .env copied but no slot database', JSON.stringify([f.envSet, f.copy]));
+    check(!f.questions.some(x => /test\/ folder/.test(x)), 'a Flutter app with a test/ folder is not asked about tests');
+    fs.writeFileSync(path.join(fr, 'mobile', '.fvmrc'), '{"flutter":"3.24.0"}');
+    f = detect(fr);
+    check(f.testCmd === 'fvm flutter test' && f.setup.includes('cd mobile && fvm flutter pub get'), 'an FVM-pinned Flutter app runs through fvm', JSON.stringify([f.testCmd, f.setup]));
+
+    const dr = path.join(tmp, 'dart');
+    fs.mkdirSync(dr, { recursive: true });
+    g(['init', '-q'], dr);
+    fs.writeFileSync(path.join(dr, 'pubspec.yaml'), 'name: lib\ndev_dependencies:\n  test: ^1.25.0\n');
+    f = detect(dr);
+    check(f.stack === 'dart' && f.testCmd === 'dart test' && f.setup.includes('dart pub get') && !f.lockfiles.length, 'a plain Dart package uses dart, with no lockfile when none is committed', JSON.stringify([f.stack, f.testCmd, f.setup, f.lockfiles]));
+    check(f.questions.some(x => /No test\/ folder/.test(x)), 'a Dart package without test/ is asked about its tests');
   }
 
   console.log('\nthree tasks at once');
