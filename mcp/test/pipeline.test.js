@@ -236,12 +236,20 @@ async function runPipeline(s, scripts, opts = {}) {
     const pr = 'https://github.com/o/r/pull/1';
     const help = { status: 'needs_help', summary: 'goals unproven', pr_url: pr };
     const green = { result: 'green' };
+    const opened0 = { status: 'pr_opened', pr_url: pr };
     const d = pipeline.doneWithPr(help, { review_unavailable: 'review could not run: php.bat: command not found', checkpoints: { SUITE: green } });
     check(d.status === 'pr_opened' && d.draft === true && d.pr_url === pr && /php\.bat/.test(d.review_unavailable) && /draft/.test(d.summary), 'review unavailable + green suite + PR: done (pr_opened, draft)', d);
     check(pipeline.doneWithPr(help, { review_unavailable: 'review is switched off in Conveyor', checkpoints: { SUITE: green } }).status === 'pr_opened', 'review switched off + PR: done');
-    check(pipeline.doneWithPr(help, { checkpoints: { SUITE: green } }).status === 'needs_help', 'review ran and rejected the work: still needs_help');
-    check(pipeline.doneWithPr(help, { review_unavailable: 'x', checkpoints: {} }).status === 'needs_help', 'suite never green: still needs_help');
-    check(pipeline.doneWithPr(help, { review_unavailable: 'x', checkpoints: { SUITE: { result: 'red' } } }).status === 'needs_help', 'suite red: still needs_help');
+    const rej = pipeline.doneWithPr(help, { checkpoints: { SUITE: green } });
+    check(rej.status === 'pr_opened' && rej.draft === true && rej.open_items === 'goals unproven', 'review ran and rejected the work, PR open: done, the open items kept', rej);
+    check(pipeline.doneWithPr(help, { review_unavailable: 'x', checkpoints: {} }).status === 'pr_opened', 'suite never green, PR open: done');
+    const red = pipeline.doneWithPr({ ...help, reason: 'suite red and fix budget (2) spent' }, { checkpoints: { SUITE: { result: 'red' } } });
+    check(red.status === 'pr_opened' && /suite red/.test(red.open_items), 'suite red, PR open: done, with why in open_items', red);
+    const { message } = require('../notify');
+    check(message({ key: 'TM-1', outcome: red }).title === 'Conveyor: TM-1 PR opened (open items)' && message({ key: 'TM-1', outcome: opened0 }).title === 'Conveyor: TM-1 PR opened',
+      'the notification says PR opened, and (open items) when there are some');
+    const env = { status: 'env_failed', summary: 'slot setup failed', pr_url: null };
+    check(pipeline.doneWithPr(env, {}) === env, 'env_failed is untouched');
     check(pipeline.doneWithPr({ ...help, pr_url: null }, { review_unavailable: 'x', checkpoints: { SUITE: green } }).status === 'needs_help', 'no PR: still needs_help');
     const opened = { status: 'pr_opened', pr_url: pr };
     check(pipeline.doneWithPr(opened, {}) === opened && pipeline.doneWithPr(null, {}) === null, 'other outcomes untouched');

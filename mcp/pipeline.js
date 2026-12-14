@@ -280,13 +280,18 @@ async function reviewAndSuite(ctx) {
  * the draft PR and the Jira comment carry the unproven goals for the human reviewer.
  * A review that ran and rejected the work, or a red suite, keeps needs_help.
  */
+/*
+ * An open PR means done. A run that ended needs_help but has its PR open is recorded as pr_opened:
+ * the PR (a draft) carries what is still open, and a human reviews it. needs_help is left for runs
+ * with no PR (the push or the PR itself failed); env_failed and the rest are untouched.
+ * What was still open is kept on the outcome as `open_items`.
+ */
 function doneWithPr(outcome, j) {
   if (!outcome || outcome.status !== 'needs_help' || !outcome.pr_url) return outcome;
-  const why = j && j.review_unavailable;
-  const suite = j && j.checkpoints && j.checkpoints.SUITE;
-  if (!why || !suite || (suite.result && suite.result !== 'green')) return outcome;
-  return { ...outcome, status: 'pr_opened', draft: true, review_unavailable: why,
-    summary: `${outcome.summary || 'PR opened'} (draft: review not run, ${why}; a human reviews it)` };
+  const why = (j && j.review_unavailable) ? `review not run: ${j.review_unavailable}` : (outcome.reason || outcome.summary || null);
+  return { ...outcome, status: 'pr_opened', draft: true, open_items: why,
+    ...(j && j.review_unavailable ? { review_unavailable: j.review_unavailable } : {}),
+    summary: `${outcome.summary || 'PR opened'} (draft; open items are in the PR for a human to review)` };
 }
 
 module.exports = { doneWithPr, reviewAndSuite, route, owner, fixPrompt, agentDef, AGENT_SCHEMA };

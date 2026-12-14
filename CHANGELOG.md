@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased: an open PR is done; draft PRs by default
+
+- **A run that opened a PR ends `pr_opened` (done)**, whatever is still open in it: an unproven goal, a red
+  suite, review rejected or not run. The launcher turns any `needs_help` that has a PR into `pr_opened`
+  (`doneWithPr`), keeps what was open as `open_items`, and the notification reads "PR opened (open items)".
+  `needs_help` is left for code with no PR (the push or the PR tool failed); `env_failed` and the other
+  endings are unchanged. The Jira label follows (`conveyor-pr-open`).
+- **The PR looks normal.** Title `<KEY>: <summary>`, never `[needs help]` or `[review not run]`; what is
+  still open goes in an **Open items** section of the usual body, right after what changed and why.
+- **Every PR opens as a draft** (`scm.pr.draft`, default `true`). With `draft: false`, a run with nothing
+  open opens it ready for review; one with open items is still a draft.
+
 ## Unreleased: a moved project's old slots no longer block a run
 
 - **A branch held by a stale worktree is freed at claim** (`releaseBranch` in `engine/lib/slots.js`). When a

@@ -8,7 +8,7 @@ const { spawn, spawnSync } = require('child_process');
 
 const TITLES = {
   pr_opened: 'PR opened',
-  needs_help: 'needs help (draft PR)',
+  needs_help: 'needs help (no PR)',
   needs_detail: 'needs more detail',
   plan_rejected: 'plan needs a human',
   env_failed: 'environment problem',
@@ -20,7 +20,7 @@ const TITLES = {
 const xml = s => String(s).replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
 
 function message({ key, outcome }) {
-  const title = `Conveyor: ${key} ${TITLES[outcome.status] || outcome.status}`;
+  const title = `Conveyor: ${key} ${TITLES[outcome.status] || outcome.status}${outcome.status === 'pr_opened' && outcome.open_items ? ' (open items)' : ''}`;
   const body = [outcome.summary, outcome.pr_url].filter(Boolean).join('\n').slice(0, 250);
   return { title, body, url: outcome.pr_url || null };
 }
