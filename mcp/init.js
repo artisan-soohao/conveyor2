@@ -28,7 +28,7 @@ function detect(repo) {
   const protectedB = Array.from(new Set([base, ...remoteBranches.filter(b => /^(main|master|develop|dev|production|prod|staging|release)([-_/].*)?$/i.test(b) || /^(production|dev)_/i.test(b))].filter(Boolean)));
 
   // Where the app lives: the root, or a single subfolder holding the manifest.
-  const manifests = ['composer.json', 'package.json', 'go.mod', 'pyproject.toml', 'requirements.txt', 'Gemfile', 'Cargo.toml'];
+  const manifests = ['composer.json', 'package.json', 'go.mod', 'pubspec.yaml', 'pyproject.toml', 'requirements.txt', 'Gemfile', 'Cargo.toml'];
   let app = '.';
   if (!manifests.some(m => exists(repo, m))) {
     const sub = fs.readdirSync(repo, { withFileTypes: true }).filter(d => d.isDirectory() && !d.name.startsWith('.'))
@@ -53,6 +53,19 @@ function detect(repo) {
     if (!testCmd && pkg.scripts && pkg.scripts.test && !/no test specified/.test(pkg.scripts.test)) { stack = 'node'; testCmd = `${pm} test`; }
   }
   if (!testCmd && fs.existsSync(inApp('go.mod'))) { stack = 'go'; testCmd = 'go test ./...'; setup.push(`${cd}go mod download`); lockfiles.push(path.posix.join(app, 'go.sum')); }
+  if (!testCmd && fs.existsSync(inApp('pubspec.yaml'))) {
+    // Flutter app/package (depends on the flutter SDK), or plain Dart. A project pinned with FVM
+    // (.fvmrc, or the older .fvm/fvm_config.json) runs its own Flutter version through `fvm`.
+    const isFlutter = /^\s*flutter:\s*\r?\n\s+sdk:\s*flutter\b/m.test(readText(repo, app, 'pubspec.yaml'));
+    const fvm = isFlutter && (fs.existsSync(inApp('.fvmrc')) || fs.existsSync(inApp('.fvm', 'fvm_config.json')));
+    const tool = isFlutter ? `${fvm ? 'fvm ' : ''}flutter` : 'dart';
+    stack = isFlutter ? 'flutter' : 'dart';
+    testCmd = `${tool} test`;
+    setup.push(`${cd}${tool} pub get`);
+    if (fs.existsSync(inApp('pubspec.lock'))) lockfiles.push(path.posix.join(app, 'pubspec.lock'));
+    if (fvm) guessed.push('Flutter version pinned with FVM: commands run through `fvm flutter`');
+    if (!fs.existsSync(inApp('test'))) questions.push(`No ${app === '.' ? '' : `${app}/`}test/ folder: \`${testCmd}\` has nothing to run. Add tests, or set stages.test.command.`);
+  }
   if (!testCmd && (fs.existsSync(inApp('pyproject.toml')) || fs.existsSync(inApp('requirements.txt')))) { stack = 'python'; testCmd = 'pytest'; }
   const probe = { laravel: 'php vendor/bin/phpunit --list-tests', php: 'php vendor/bin/phpunit --list-tests', go: 'go test -run ^$ ./...', python: 'pytest --collect-only -q' }[stack] || testCmd;
   if (testCmd) guessed.push(`test probe (doctor runs it): ${probe}`);

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased: Flutter and Dart in conveyor_init
+
+- **`conveyor_init` detects Flutter and Dart projects** from `pubspec.yaml`, at the root or in one subfolder:
+  setup `flutter pub get` (or `dart pub get`), lockfile `pubspec.lock` when committed, test command
+  `flutter test` (or `dart test`). A project pinned with FVM (`.fvmrc` or `.fvm/fvm_config.json`) runs
+  through `fvm flutter`. No slot database is set up; a `.env` is still copied into each slot. A project
+  without a `test/` folder is asked how it runs its tests.
+
 ## Unreleased: update from the panel
 
 - **The Conveyor pane shows when an update is out, and installs it when you press Update.** When the MCP
