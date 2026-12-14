@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased: review switch, an open PR means done
+
+- **Review switch, read live.** The pane has a `Review: on/off` button. It writes `~/.conveyor2/settings.json`
+  (`"review": false` for every project, or `"projects": { "<slug>": { "review": … } }` for one), through
+  `engine/lib/settings.js`. Every run re-reads it right before each review round (the first and every fix
+  round), in the pipeline runner and in the run skill. Before this, a run resumed at REVIEW still reviewed
+  after the switch was off.
+- **An open PR means done.** When review is switched off, or could not run (no verdict, or `env_problems`
+  such as `php.bat: command not found`), the run no longer stops at `needs_help`: it records
+  `review_unavailable`, runs the suite, and a green suite ships a **draft** PR titled `[review not run]`
+  that lists the unproven goals and findings (the Jira comment too). The outcome is `pr_opened`. The launcher
+  also turns a `needs_help` with a PR, `review_unavailable` and a green suite into `pr_opened`. A review that
+  ran and rejected the work, a red suite or uncovered criteria still end `needs_help`.
+
 ## Unreleased: Flutter and Dart
 
 - **`conveyor_init` detects Flutter and Dart projects** from `pubspec.yaml`, at the root or in one subfolder:

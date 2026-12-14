@@ -11,6 +11,8 @@ process.stdin.on('data', d => (prompt += d)).on('end', () => {
   const role = /test author/.test(prompt) ? 'test_author' : 'implementer';
   if (log) fs.appendFileSync(log, JSON.stringify({ role, argv: process.argv.slice(2), prompt: prompt.slice(0, 2000) }) + '\n');
   fs.appendFileSync(path.join(process.cwd(), `fixed-by-${role}.txt`), 'x\n');
+  // FAKE_AGENT_WRITE ({ "file", "content" }): something else happens while the agent works (the user flips a switch).
+  if (process.env.FAKE_AGENT_WRITE) { const w = JSON.parse(process.env.FAKE_AGENT_WRITE); fs.writeFileSync(w.file, w.content); }
   if (process.env.FAKE_NEXT_SCRIPT && process.env.FAKE_CLAUDE_SCRIPT) fs.copyFileSync(process.env.FAKE_NEXT_SCRIPT, process.env.FAKE_CLAUDE_SCRIPT);
   const out = process.env.FAKE_AGENT_OUT ? JSON.parse(process.env.FAKE_AGENT_OUT)
     : { status: 'done', decisions: [{ question: 'q', decision: 'd', why: 'w' }], notes_for_reviewer: [`${role} note`] };

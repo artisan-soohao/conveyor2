@@ -117,7 +117,7 @@ node "$E/skills/run/lib/journal.js" set outcome '{"status":"<status>","summary":
 
 | status | when |
 |---|---|
-| `pr_opened` | green: all goals proven, suite passes, PR opened ready for review |
+| `pr_opened` | green: all goals proven, suite passes, PR opened ready for review; or suite green with review switched off / unable to run (journal `review_unavailable`): PR opened as a **draft** that says what is unproven (step 11, "Review not run") |
 | `needs_help` | stuck after code exists: a **draft** PR was opened saying what's unproven |
 | `needs_detail` | the task states no goal at all: an empty body, a discussion with no requested outcome (no code written) |
 | `plan_rejected` | the planner abstained for a reason no decision can fix: a missing secret, code it cannot find (no code written) |
@@ -412,8 +412,9 @@ Started when the prompt names this section. REVIEW and SUITE are done;
 1. Step 0's launch check only (`session-check.js`); skip preflight, the task, classify,
    claim, plan, implement, tests, goals. The slot is the journal's `workspace.path`;
    `cd` there.
-2. `green`: step 11. `needs_help`: step 10 (its reason and `suite_tail`, redacted,
-   lead the body), then step 11 as a draft.
+2. `green`: step 11; with `review_unavailable` set, step 11 as "Review not run"
+   (a draft, outcome `pr_opened`). `needs_help`: step 10 (its reason and `suite_tail`,
+   redacted, lead the body), then step 11 as a draft.
 3. In the PR body, `review-rN.json` is pipeline.json's `review`; the notes for the
    reviewer are `notes.json` plus pipeline.json's `notes_for_reviewer`; the scope
    concerns are `scope-concerns.json`.
@@ -424,6 +425,14 @@ Started when the prompt names this section. REVIEW and SUITE are done;
 
 Each round:
 
+0. Is review on? Read it **now, before every round** (the first and each fix round):
+   the user can switch it off in Conveyor's pane while the run is in flight.
+   ```bash
+   node "$E/lib/settings.js" review "<project.slug>"
+   ```
+   Exit 3 (`off`): review is not run. Record it and go to step 9:
+   `journal.js set review_unavailable "review is switched off in Conveyor"`, then
+   `journal.js checkpoint REVIEW '{"verdict":"unavailable","reason":"review is switched off in Conveyor"}'`.
 1. Commit the round in the slot: `git add -A && git commit -m "conveyor: <KEY> round N"`
    (skip the commit if nothing changed).
 2. Run:
@@ -436,10 +445,13 @@ Each round:
      --json "$CONVEYOR2_RUN_DIR/review-rN.json"
    ```
 3. Exit 0 (pass): `journal.js checkpoint REVIEW '{"verdict":"pass","review":"review-rN.json"}'`, go to step 9.
-4. Exit 2 (no verdict: timeout, environment problem, engine error): code
-   already exists, so step 10 with the engine's error as the reason. The same
-   for exit 1 with non-empty `env_problems`: don't spend budget on a broken
-   environment. Only the engine's `env_problems` makes this call. Goals that are
+4. Exit 2 (no verdict: timeout, environment problem, engine error): review could
+   not run. Don't spend budget on a broken environment and don't stop: record
+   `journal.js set review_unavailable "review could not run: <the engine's error>"`
+   and `journal.js checkpoint REVIEW '{"verdict":"unavailable","reason":"..."}'`, then
+   step 9. The same for exit 1 with non-empty `env_problems` (e.g. `php.bat: command
+   not found`). Only the engine's `env_problems` makes this call.
+   If a later round's review does run, `journal.js set review_unavailable null`. Goals that are
    `unproven` because their tests skipped in the verifier (an env flag, a missing
    table or service) are not an environment verdict: they go through step 5.
 5. Exit 1 (blocked): the engine prints the report path, then one short line per
@@ -512,6 +524,12 @@ a mismatch counts as red.
 All met: `journal.js checkpoint SUITE '{"result":"green"}'`; step 10 is skipped;
 go to step 11 as **green**.
 
+Review not run (the journal has `review_unavailable`): the review conditions above
+don't apply, the others do. Green suite and nothing uncovered:
+`journal.js checkpoint SUITE '{"result":"green"}'`, then step 11 as **Review not run**.
+Red suite or uncovered criteria: as above (step 8's loop needs a review, so out of
+review: step 10).
+
 ## 10. Stuck with code: draft PR "needs help"
 
 First: `node "$E/skills/run/lib/journal.js" set stage NEEDS_HELP` (conveyor_status shows it).
@@ -526,6 +544,13 @@ evidence, and `least_confident`) and the failing test output (redacted, capped:
 the end of `suite.out`, not all of it). Outcome `needs_help` with the PR URL.
 
 ## 11. Ship: squash, push, open the PR
+
+**Review not run** (journal `review_unavailable`, suite green): ship as a **draft**,
+title prefixed `[review not run]`, body leading with why review did not run (the
+journal's `review_unavailable`) and every goal as unproven, plus the What was
+proven section of the last `review-rN.json` if one exists (its findings too).
+The Jira comment says the same. The outcome is `pr_opened` (not `needs_help`): a
+human reviews the open PR. Never mark it ready.
 
 1. Squash the rounds: `git reset --soft <review.start_sha>`, then one commit
    with a real message (`<KEY>: <summary>`), using `git.identity` if set, and

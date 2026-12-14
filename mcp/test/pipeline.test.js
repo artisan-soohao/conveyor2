@@ -9,6 +9,11 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync, execFileSync } = require('child_process');
+// Conveyor's home (settings.json) for these tests only, never the user's.
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'conveyor2-pipe-home-'));
+process.env.CONVEYOR2_HOME = HOME;
+const SETTINGS = path.join(HOME, 'settings.json');
+const setSettings = s => (s ? fs.writeFileSync(SETTINGS, JSON.stringify(s)) : fs.rmSync(SETTINGS, { force: true }));
 const pipeline = require('../pipeline');
 
 let pass = 0, fail = 0;
@@ -148,6 +153,64 @@ async function runPipeline(s, scripts, opts = {}) {
     const s = setup('stopped');
     const { res, agents } = await runPipeline(s, [UNPROVEN], { stopped: true });
     check(res.status === 'stopped' && agents.length === 0, 'STOP: nothing runs', res);
+  }
+
+  // ---------- the review switch, read live before every round ----------
+  console.log('review switch');
+  {
+    setSettings({ review: false });
+    const s = setup('review-off');
+    const { res, agents, j, out } = await runPipeline(s, [UNPROVEN]);
+    check(res.status === 'green' && /switched off/.test(out.review_unavailable || ''), 'review off: no review, suite runs, green with review_unavailable', out);
+    check(!fs.existsSync(path.join(s.runDir, 'review-r1.json')) && agents.length === 0, 'review off: the engine and fix agents never run');
+    check(j.checkpoints.REVIEW && j.checkpoints.REVIEW.verdict === 'unavailable' && j.review_unavailable && j.checkpoints.SUITE.result === 'green', 'REVIEW checkpointed unavailable, SUITE green', j.checkpoints);
+    setSettings(null);
+  }
+  {
+    setSettings({ review: false, projects: { 'shop-1': { review: true } } });
+    const s = setup('review-project-on', { project: { slug: 'shop-1' } });
+    const { res, out } = await runPipeline(s, [PROVEN]);
+    check(res.status === 'green' && !out.review_unavailable && out.review === 'review-r1.json', "a project's own switch wins over the global one", out);
+    setSettings(null);
+  }
+  {
+    // Switched off while the first fix round runs: the next round reads it and skips review.
+    setSettings({ review: true });
+    const s = setup('review-off-midrun');
+    const { res, agents, out } = await runPipeline(s, [UNPROVEN, UNPROVEN],
+      { env: { FAKE_AGENT_WRITE: JSON.stringify({ file: SETTINGS, content: JSON.stringify({ review: false }) }) } });
+    check(agents.length === 1 && fs.existsSync(path.join(s.runDir, 'review-r1.json')) && !fs.existsSync(path.join(s.runDir, 'review-r2.json')), 'first round reviewed; switched off mid-run, the fix round is not reviewed', { agents: agents.length });
+    check(res.status === 'green' && /switched off/.test(out.review_unavailable || '') && out.review === 'review-r1.json', 'ends green with review_unavailable; the last review JSON is still named for the PR body', out);
+    setSettings(null);
+  }
+  {
+    // Review could not run (its environment): unproven, not stuck. The suite decides.
+    const s = setup('review-env');
+    const { res, agents, j, out } = await runPipeline(s, [PROVEN], { env: { CONVEYOR_REVIEW_CLAUDE: path.join(s.tmp, 'no-such-claude.js') } });
+    check(res.status === 'green' && /could not run/.test(out.review_unavailable || '') && agents.length === 0, 'review engine with no verdict: green with review_unavailable, no fix round', out);
+    check(j.checkpoints.REVIEW && j.checkpoints.REVIEW.verdict === 'unavailable' && !j.fix_loops_used, 'no budget spent on a broken environment', j);
+  }
+  {
+    const s = setup('review-env-red', { stages: { review: { max_fix_loops: 2 }, test: { command: 'node -e "console.log(\'ECONNREFUSED\');process.exit(1)"', infra_signatures: ['ECONNREFUSED'] } } });
+    const { res } = await runPipeline(s, [PROVEN], { env: { CONVEYOR_REVIEW_CLAUDE: path.join(s.tmp, 'no-such-claude.js') } });
+    check(res.status === 'needs_help', 'review unavailable and a broken suite: still needs_help', res);
+  }
+
+  // ---------- an open PR means done ----------
+  console.log('doneWithPr');
+  {
+    const pr = 'https://github.com/o/r/pull/1';
+    const help = { status: 'needs_help', summary: 'goals unproven', pr_url: pr };
+    const green = { result: 'green' };
+    const d = pipeline.doneWithPr(help, { review_unavailable: 'review could not run: php.bat: command not found', checkpoints: { SUITE: green } });
+    check(d.status === 'pr_opened' && d.draft === true && d.pr_url === pr && /php\.bat/.test(d.review_unavailable) && /draft/.test(d.summary), 'review unavailable + green suite + PR: done (pr_opened, draft)', d);
+    check(pipeline.doneWithPr(help, { review_unavailable: 'review is switched off in Conveyor', checkpoints: { SUITE: green } }).status === 'pr_opened', 'review switched off + PR: done');
+    check(pipeline.doneWithPr(help, { checkpoints: { SUITE: green } }).status === 'needs_help', 'review ran and rejected the work: still needs_help');
+    check(pipeline.doneWithPr(help, { review_unavailable: 'x', checkpoints: {} }).status === 'needs_help', 'suite never green: still needs_help');
+    check(pipeline.doneWithPr(help, { review_unavailable: 'x', checkpoints: { SUITE: { result: 'red' } } }).status === 'needs_help', 'suite red: still needs_help');
+    check(pipeline.doneWithPr({ ...help, pr_url: null }, { review_unavailable: 'x', checkpoints: { SUITE: green } }).status === 'needs_help', 'no PR: still needs_help');
+    const opened = { status: 'pr_opened', pr_url: pr };
+    check(pipeline.doneWithPr(opened, {}) === opened && pipeline.doneWithPr(null, {}) === null, 'other outcomes untouched');
   }
 
   console.log(`\n${pass} passed, ${fail} failed`);
