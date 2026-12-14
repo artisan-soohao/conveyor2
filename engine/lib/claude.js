@@ -14,7 +14,7 @@
  * A .js "claude" (test stub) runs under this node, as everywhere else in Conveyor.
  */
 const { spawn } = require('child_process');
-const { IS_WIN, hiddenConsole } = require('./common');
+const { IS_WIN, hiddenConsole, treeOpts, killTree } = require('./common');
 
 function parseStream(stdout) {
   const uses = new Map(); const bash = []; let result = null;
@@ -44,7 +44,7 @@ function run({ claude = 'claude', args, prompt, cwd, env, timeoutMs, onSpawn, on
     const c = command(claude, args);
     let child;
     try {
-      child = spawn(c.cmd, c.args, hiddenConsole({ cwd, env, shell: c.shell, stdio: ['pipe', 'pipe', 'pipe'] }));
+      child = spawn(c.cmd, c.args, hiddenConsole(treeOpts({ cwd, env, shell: c.shell, stdio: ['pipe', 'pipe', 'pipe'] })));
     } catch (e) { return resolve({ code: null, stdout: '', error: e.message }); }
     if (onSpawn) onSpawn(child);
     let out = '', err = '', timedOut = false, done = false;
@@ -62,9 +62,7 @@ function run({ claude = 'claude', args, prompt, cwd, env, timeoutMs, onSpawn, on
 }
 
 function kill(child) {
-  if (!child || child.exitCode !== null) return;
-  if (IS_WIN) require('child_process').spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], hiddenConsole({}));
-  else try { child.kill('SIGTERM'); } catch { }
+  killTree(child);
 }
 
 module.exports = { parseStream, run, kill, command };

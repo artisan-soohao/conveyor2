@@ -58,9 +58,15 @@ function runFinished({ key, outcome, enabled = true }) {
  * failing hook is recorded but never fails the run. On the time limit the
  * whole process tree is killed (on Windows, killing only cmd.exe would leave
  * the hook's own program running). Resolves to null when nothing ran.
+ * {home} (your home folder) and {engine} (Conveyor's engine folder) are filled
+ * in, so a committed config can name a per-user script on any machine:
+ * node "{home}/.conveyor2/teams-notify/notify.js".
  */
 function prHook({ command, run, outcome, cwd, timeoutMs = 30000 }) {
   if (!command || !outcome || !outcome.pr_url) return Promise.resolve(null);
+  command = String(command)
+    .replace(/\{home\}/g, require('os').homedir().replace(/\\/g, '/'))
+    .replace(/\{engine\}/g, require('path').resolve(__dirname, '..', 'engine').replace(/\\/g, '/'));
   const env = {
     ...process.env,
     CONVEYOR_KEY: run.key || run.id || '',
@@ -76,7 +82,8 @@ function prHook({ command, run, outcome, cwd, timeoutMs = 30000 }) {
     let child, timedOut = false, output = '';
     const done = (res) => { clearTimeout(timer); resolve(res); };
     try {
-      child = spawn(command, { shell: true, cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      // detached off Windows: the hook leads its own process group, so the time limit ends all of it.
+      child = spawn(command, { shell: true, cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
     } catch (e) { return resolve({ ran: false, code: null, error: e.message }); }
     const keep = (d) => { output = (output + d).slice(-2000); };
     child.stdout.on('data', keep);

@@ -26,7 +26,7 @@ g(['clone', '-q', remote, repo], tmp);
 g(['config', 'user.email', 't@t'], repo); g(['config', 'user.name', 't'], repo); g(['config', 'core.autocrlf', 'false'], repo);
 fs.writeFileSync(path.join(repo, 'app.txt'), 'v1\n');
 fs.writeFileSync(path.join(repo, 'deps.lock'), 'lock-1\n');
-fs.writeFileSync(path.join(repo, '.gitignore'), '.env\ninstalled.txt\n');
+fs.writeFileSync(path.join(repo, '.gitignore'), '.env\ninstalled.txt\ndeps/\nplaceholders.txt\n');
 fs.mkdirSync(path.join(repo, '.conveyor'));
 fs.writeFileSync(path.join(repo, '.conveyor', 'config.yml'), [
   'version: 2',
@@ -45,12 +45,16 @@ fs.writeFileSync(path.join(repo, '.conveyor', 'config.yml'), [
   '      file: .env',
   '      set:',
   '        DB_DATABASE: "app_slot{n}"',
+  '    mirror: [deps]',
   '    setup:',
   '      - "echo installed-$(cat deps.lock) >> installed.txt"',
+  '      - "echo \'{home}|{engine}\' > placeholders.txt"',
   '    lockfiles: [deps.lock]',
   ''].join('\n'));
 g(['add', '-A'], repo); g(['commit', '-qm', 'base'], repo); g(['push', '-q', 'origin', 'main'], repo);
 fs.writeFileSync(path.join(repo, '.env'), 'APP_KEY=abc\nDB_DATABASE=app_dev\n');
+fs.mkdirSync(path.join(repo, 'deps', 'pkg'), { recursive: true });
+fs.writeFileSync(path.join(repo, 'deps', 'pkg', 'a.txt'), 'dep-a\n');
 
 const cfg = config.load(repo);
 check(config.problems(cfg).length === 0, 'config loads with no problems', config.problems(cfg).join('; '));
@@ -64,6 +68,12 @@ check(/APP_KEY=abc/.test(env1) && /DB_DATABASE=app_slot1/.test(env1) && !/app_de
 check(g(['rev-parse', '--abbrev-ref', 'HEAD'], a.path) === 'conveyor/t-1', 'slot is on the task branch');
 check(fs.readFileSync(path.join(repo, '.env'), 'utf8').includes('app_dev'), "your own checkout's .env is untouched");
 check(g(['rev-parse', '--abbrev-ref', 'HEAD'], repo) === 'main', 'your own checkout stays on its branch');
+check(fs.existsSync(path.join(a.path, 'deps', 'pkg', 'a.txt')), 'mirror copies deps/ from your checkout into the slot');
+{
+  const ph = fs.readFileSync(path.join(a.path, 'placeholders.txt'), 'utf8').trim();
+  const fwd = x => x.replace(/\\/g, '/');
+  check(ph === `${fwd(require('os').homedir())}|${fwd(path.resolve(__dirname, '..'))}`, '{home} and {engine} are filled in for setup', ph);
+}
 
 const b = slots.claim(cfg, { task: 'T-2', branch: 'conveyor/t-2' });
 check(b.slot === 'slot-2' && /app_slot2/.test(fs.readFileSync(path.join(b.path, '.env'), 'utf8')), 'second task gets slot-2 with its own database');

@@ -59,6 +59,10 @@ function detect(repo) {
   if (testCmd) guessed.push(`test command: ${testCmd}${app !== '.' ? ` (run from ${app}/)` : ''}`);
   else questions.push('How do you run the test suite? (set stages.test.command)');
   if (setup.length) guessed.push(`slot setup: ${setup.join('; ')}`);
+  // Dependencies already installed in your checkout are copied into each slot first (each OS's
+  // fast copy), so setup only has to catch up instead of downloading everything again.
+  const mirror = ['vendor', 'node_modules'].map(d => path.posix.join(app, d)).filter(d => exists(repo, d));
+  if (mirror.length) guessed.push(`slot mirror (copied from your checkout before setup): ${mirror.join(', ')}`);
 
   // Each slot gets a copy of your .env, with its own database if the tests use one.
   const envRel = [path.posix.join(app, '.env'), '.env'].find(p => exists(repo, p));
@@ -77,7 +81,7 @@ function detect(repo) {
     } else if (sqliteMemory) guessed.push('tests use SQLite in memory, so slots need no database of their own');
     else if (testingEnv) guessed.push('tests use .env.testing; check it does not point at your dev database');
   }
-  return { provider, base, protected: protectedB, app, stack, testCmd, probe, setup, lockfiles, copy, envSet, guessed, questions };
+  return { provider, base, protected: protectedB, app, stack, testCmd, probe, setup, mirror, lockfiles, copy, envSet, guessed, questions };
 }
 
 const q = v => (v === null || v === undefined ? 'null' : /^[A-Za-z0-9_./-]+$/.test(String(v)) && !/^(true|false|null|\d+)$/.test(String(v)) ? String(v) : JSON.stringify(String(v)));
@@ -99,6 +103,7 @@ function toYaml(c) {
   L.push('', 'workspace:', '  provider: slots          # or script, to hand slots to your own pool script', '  slots:');
   L.push(`    count: ${c.slots}                 # how many tasks can run at once`);
   L.push(`    copy: ${list(c.copy)}       # copied from your checkout into each new slot`);
+  L.push(`    mirror: ${list(c.mirror || [])}     # folders copied from your checkout before setup (robocopy / APFS clone / rsync)`);
   if (c.envSet) {
     L.push('    env:', `      file: ${q(c.envSet.file)}`, '      set:');
     for (const [k, v] of Object.entries(c.envSet.set)) L.push(`        ${k}: ${q(v)}`);
@@ -136,6 +141,7 @@ function init({ repo, answers = {}, overwrite = false }) {
     copy: a.copy || d.copy,
     envSet: a.no_slot_database ? null : d.envSet,
     setup: a.setup || d.setup,
+    mirror: a.mirror || d.mirror,
     lockfiles: d.lockfiles,
     planApproval: a.plan_approval || 'auto',
     testCmd: a.test_command || d.testCmd,

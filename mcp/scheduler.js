@@ -42,7 +42,7 @@ const { spawn, spawnSync } = require('child_process');
 const config = require('../engine/lib/config');
 const runs = require('./runs');
 
-const { home, readJson, hiddenConsole } = require('../engine/lib/common');
+const { home, readJson, hiddenConsole, treeOpts, killTree } = require('../engine/lib/common');
 const { resolveYaml } = require('../engine/lib/yaml');
 const STATE_FILE = () => path.join(home(), 'scheduler.json');
 const DONE_LABELS = ['conveyor-running', 'conveyor-pr-open', 'conveyor-needs-help'];
@@ -124,13 +124,12 @@ function findCandidatesClaude(repo, sc, site, mcpServer, def) {
     // stderr goes to the log file: an inherited handle, which is also what gives
     // claude a hidden console instead of none (see hiddenConsole).
     try {
-      child = spawn(cmd, args, hiddenConsole({ cwd: repo, shell, stdio: ['ignore', 'pipe', errFd === null ? 'ignore' : errFd], env: process.env }));
+      child = spawn(cmd, args, hiddenConsole(treeOpts({ cwd: repo, shell, stdio: ['ignore', 'pipe', errFd === null ? 'ignore' : errFd], env: process.env })));
     } catch (e) { if (errFd !== null) try { fs.closeSync(errFd); } catch { } return finish({ error: e.message }); }
     if (errFd !== null) try { fs.closeSync(errFd); } catch { }
     timer = setTimeout(() => {
       // The whole tree: with a .cmd shim, killing the shell would leave claude and its MCP servers running.
-      if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], hiddenConsole({}));
-      else try { child.kill(); } catch { }
+      killTree(child);
       finish({ error: 'Jira search timed out' });
     }, FIND_TIMEOUT_MS);
     child.stdout.on('data', d => { out += d; });

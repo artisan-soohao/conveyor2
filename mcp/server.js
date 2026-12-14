@@ -100,6 +100,7 @@ const TOOLS = [
             test_command: { type: 'string' },
             test_cwd: { type: 'string' },
             setup: { type: 'array', items: { type: 'string' } },
+            mirror: { type: 'array', items: { type: 'string' }, description: 'Folders copied from the checkout into each slot before setup, e.g. vendor, node_modules.' },
             copy: { type: 'array', items: { type: 'string' } },
             no_slot_database: { type: 'boolean' },
             plan_approval: { type: 'string', enum: ['auto', 'gated'] },

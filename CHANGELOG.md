@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased: ready on macOS and Linux at install
+
+- **Project commands find their tools on macOS / Linux.** Claude Desktop starts Conveyor with a bare PATH and
+  `bash -l` never reads zsh's startup files, where Homebrew, Herd and nvm put php, composer and node. Slot setup,
+  prepare, the test probe and runs now use the user's login-shell PATH (asked once) plus the usual install folders
+  (`toolPath` in `engine/lib/common.js`; `CONVEYOR2_NO_SHELL_PATH=1` skips asking the shell). Windows is unchanged.
+- **Stopping a run stops all of it on macOS / Linux.** Claude, the review engine, the suite, Jira and dependency
+  checks and the `on_pr` hook start in their own process group and a stop or time limit ends the group
+  (`treeOpts` / `killTree`), as `taskkill /T` already did on Windows.
+- **`workspace.slots.mirror`**: folders (`vendor`, `node_modules`, `core/vendor`) copied from your checkout into a
+  slot before setup, with each OS's fast copy: robocopy on Windows, an APFS clone then rsync on macOS, `cp --reflink`
+  then rsync on Linux. Replaces hand-written robocopy steps. `conveyor_init` suggests it when the checkout already
+  has the folders.
+- **`{engine}` and `{home}` placeholders** in setup, prepare, `env.set` and `notify.on_pr`, so a committed config
+  needs no `C:/Users/...` paths.
+- **`{engine}/bin/composer-install.sh`**: `composer install` on any OS, finding composer on PATH, as a `.phar` or
+  `composer.bat`; `--no-optimize-autoloader` installs without the optimized class map (minutes faster on large
+  projects) without touching composer.json.
+- **Doctor** checks bash on every OS, warns about commands that only work on one machine or OS (drive paths, home
+  folders, robocopy, .exe), and checks that the tools the project's commands start (php, composer, npm, go, ...)
+  are found the way a run will find them.
+
 ## Unreleased: stacks
 
 - **Stacks** (`engine/lib/stack.js`): repos that share local databases, defined once in

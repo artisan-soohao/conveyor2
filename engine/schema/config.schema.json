@@ -134,8 +134,10 @@
                   "description": "Keys overridden per slot. {n}, {slot} and {project} are filled in, e.g. DB_DATABASE: shop_slot{n}." }
               }
             },
+            "mirror": { "type": "array", "items": { "type": "string" }, "default": [],
+              "description": "Folders copied from your checkout into the slot before setup, whenever setup runs (e.g. vendor, core/vendor, node_modules), so setup does not download everything again. Uses each OS's fast copy: robocopy on Windows, an APFS clone then rsync on macOS, cp --reflink then rsync on Linux. A folder your checkout does not have is skipped." },
             "setup": { "type": "array", "items": { "type": "string" },
-              "description": "Run in a slot when it is created, after a failed setup, or when a lockfile changes." },
+              "description": "Run in a slot when it is created, after a failed setup, or when a lockfile changes. sh syntax on every OS (Git Bash on Windows). {n}, {slot}, {project}, {engine} (Conveyor's engine folder, e.g. bash {engine}/bin/composer-install.sh) and {home} (your home folder) are filled in: never write a machine's own paths here." },
             "stack": { "type": ["string", "null"], "default": null,
               "description": "A stack (~/.conveyor2/stacks/<name>.yml, or self) whose repos' local databases are migrated to their base branch before every claim, in the stack's order, from worktrees of their own. Projects that share databases name the same stack." },
             "stack_migrate": { "type": ["array", "null"], "items": { "type": "string" }, "default": null,
@@ -239,7 +241,7 @@
         "on_pr": {
           "type": ["string", "null"],
           "default": null,
-          "description": "Shell command run once when a run ends with a PR. It gets CONVEYOR_KEY, CONVEYOR_RUN_ID, CONVEYOR_PR_URL, CONVEYOR_STATUS, CONVEYOR_SUMMARY, CONVEYOR_REPO, CONVEYOR_PROJECT and CONVEYOR_BRANCH. Best effort, 30-second limit; a failure is recorded in run.json (pr_hook) and never fails the run."
+          "description": "Shell command run once when a run ends with a PR. It gets CONVEYOR_KEY, CONVEYOR_RUN_ID, CONVEYOR_PR_URL, CONVEYOR_STATUS, CONVEYOR_SUMMARY, CONVEYOR_REPO, CONVEYOR_PROJECT and CONVEYOR_BRANCH. {home} and {engine} are filled in, e.g. node \"{home}/.conveyor2/teams-notify/notify.js\". Best effort, 30-second limit; a failure is recorded in run.json (pr_hook) and never fails the run."
         }
       }
     },

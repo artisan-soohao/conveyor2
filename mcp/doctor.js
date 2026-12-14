@@ -34,10 +34,10 @@ function doctor({ repo, runGuardrailSuite = true }) {
   }
   if (git(['--version'], process.cwd(), { allowFail: true })) ok('tools', 'git');
   else block('tools', 'git is not runnable', 'install git');
-  if (IS_WIN) {
+  {
     const b = sh('echo ok');
-    if (b.status === 0) ok('tools', 'bash (Git Bash) for project commands');
-    else block('tools', 'bash was not found', 'install Git for Windows, or set CONVEYOR2_BASH to bash.exe');
+    if (b.status === 0) ok('tools', IS_WIN ? 'bash (Git Bash) for project commands' : 'bash for project commands');
+    else block('tools', 'bash was not found', IS_WIN ? 'install Git for Windows, or set CONVEYOR2_BASH to bash.exe' : 'install bash (it ships with macOS and most Linux systems)');
   }
 
   if (!repo) { block('project', 'no project folder', 'pass repo, open Claude Code in the project, or set CONVEYOR_DEFAULT_REPO'); return finish(items); }
@@ -89,8 +89,32 @@ function doctor({ repo, runGuardrailSuite = true }) {
       const broken = s.slots.filter(x => x.last_error);
       for (const b of broken) warn('slots', `${b.slot} last setup failed: ${b.last_error.slice(0, 200)}`, 'fix the setup command; it re-runs on the next claim');
       for (const f of cfg.workspace.slots.copy || []) if (!fs.existsSync(path.join(repo, f))) warn('slots', `${f} is listed in copy but does not exist in your checkout`, 'create it, or remove it from copy');
+      for (const f of cfg.workspace.slots.mirror || []) if (!fs.existsSync(path.join(repo, f))) warn('slots', `${f} is listed in mirror but does not exist in your checkout`, 'install dependencies in your checkout first, or rely on setup to install them');
     } else ok('slots', 'handed to the project\'s own pool script');
   } catch (e) { block('slots', e.message); }
+
+  // Commands that only work on one machine or one OS: the config is shared by the team.
+  const ws = cfg.workspace.slots || {};
+  const commands = [...(ws.setup || []), ...(ws.prepare || []), ...(cfg.notify && cfg.notify.on_pr ? [cfg.notify.on_pr] : []),
+    ...(cfg.stages.test.command ? [cfg.stages.test.command] : []), ...(cfg.stages.test.probe ? [cfg.stages.test.probe] : [])];
+  const nonPortable = [
+    [/(^|[\s"'=(])[A-Za-z]:[\\/]/, 'a Windows drive path'],
+    [/(^|[\s"'=(])\/(Users|home)\/[^/\s"']+/, 'a home folder path'],
+    [/\b(robocopy|cygpath|cmd\s*\/c|powershell(\.exe)?|xcopy)\b/i, 'a Windows-only tool'],
+    [/\.exe\b/i, 'a Windows .exe'],
+  ];
+  for (const c of commands) {
+    const hit = nonPortable.find(([re]) => re.test(c));
+    if (hit) warn('portable', `"${c.slice(0, 120)}" uses ${hit[1]}, so it only works on some machines`,
+      'use {home} and {engine} instead of fixed paths, slots.mirror instead of robocopy/cp, and plain tool names (php, composer)');
+  }
+  // The tools those commands start, as a run will see them (macOS/Linux: the login shell's PATH).
+  const tools = ['php', 'composer', 'npm', 'pnpm', 'yarn', 'node', 'go', 'flutter', 'dart', 'python3', 'pytest', 'bundle'];
+  const needed = tools.filter(t => commands.some(c => new RegExp(`(^|[\\s;&|(])${t}(\\s|$)`).test(c)));
+  const missing = needed.filter(t => sh(`command -v ${t}`, { timeout: 30000 }).status !== 0);
+  if (missing.length) warn('tools', `not found by project commands: ${missing.join(', ')}`,
+    IS_WIN ? 'install them, or add their folder to PATH for Git Bash' : 'install them, and make sure your login shell (zsh/bash profile) puts them on PATH, as a Terminal would');
+  else if (needed.length) ok('tools', `found by project commands: ${needed.join(', ')}`);
 
   // Test harness.
   const t = cfg.stages.test;
