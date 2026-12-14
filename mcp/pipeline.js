@@ -27,7 +27,7 @@ const { spawn, spawnSync } = require('child_process');
 const { readJson, writeJson, hiddenConsole, treeOpts } = require('../engine/lib/common');
 const claudeLib = require('../engine/lib/claude');
 
-const IS_TEST_PATH = /(^|[\\/])(tests?|spec|__tests__)[\\/]|[._-](test|spec)\.[a-z]+$|Test\.php$/i;
+const IS_TEST_PATH = /(^|[\\/])(tests?|spec|__tests__|integration_test)[\\/]|[._-](test|spec)\.[a-z]+$|Test\.php$/i;
 
 /*
  * Which agent owns a blocker (the rule of SKILL.md step 8):

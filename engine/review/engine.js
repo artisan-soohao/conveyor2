@@ -189,7 +189,7 @@ function runAgent({ prompt, schema, model, tools, allowed, label, addDirs }) {
 
 // ---------- evidence checks (harness-side, not model-side) ----------
 // Any common test runner counts, plus the project's own configured command.
-const KNOWN_RUNNERS = /\b(artisan\s+test|phpunit|pest|jest|vitest|mocha|pytest|go\s+test|cargo\s+test|rspec|(npm|pnpm|yarn|bun)\s+(run\s+)?test|node\s+--test|dotnet\s+test|gradle\w*\s+test|mvn\w*\s+test)\b/;
+const KNOWN_RUNNERS = /\b(artisan\s+test|phpunit|pest|jest|vitest|mocha|pytest|go\s+test|cargo\s+test|rspec|(npm|pnpm|yarn|bun)\s+(run\s+)?test|node\s+--test|dotnet\s+test|gradle\w*\s+test|mvn\w*\s+test|flutter\s+test|dart\s+test)\b/;
 const isTestCmd = c => KNOWN_RUNNERS.test(c) || (!!CFG.testCmd && c.includes(CFG.testCmd));
 function testRunPassed(run) {
   // `artisan test` colours its summary on Windows ("Tests: ESC[32;1m2 passed"); the ESC...m
@@ -197,8 +197,8 @@ function testRunPassed(run) {
   const o = (run.output || '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
   if (run.isError) return false;
   // Only real failure markers — "fail 0" in a summary is not a failure.
-  if (/FAILURES!|ERRORS!|Tests:\s.*\b[1-9]\d*\s+failed\b|^#?\s*fail [1-9]|^not ok |^\s*FAIL\s|No tests (executed|found)/im.test(o)) return false;
-  return /Tests:\s.*\b[1-9]\d*\s+passed\b|\bOK \([1-9]\d* tests?|\b[1-9]\d* (tests? )?passed\b|^# pass [1-9]/im.test(o);
+  if (/FAILURES!|ERRORS!|Tests:\s.*\b[1-9]\d*\s+failed\b|^#?\s*fail [1-9]|^not ok |^\s*FAIL\s|No tests (executed|found|ran)|Some tests failed/im.test(o)) return false;
+  return /Tests:\s.*\b[1-9]\d*\s+passed\b|\bOK \([1-9]\d* tests?|\b[1-9]\d* (tests? )?passed\b|^# pass [1-9]|\+[1-9]\d*[^\n]*: All tests passed!/im.test(o);
 }
 function checkEvidence(item, v, bash, head) {
   if (v.status !== 'proven') return v;
@@ -239,7 +239,7 @@ function checkEvidence(item, v, bash, head) {
 
 // ---------- tests run by the harness (no agent) ----------
 const BASE_CRASH = /MODULE_NOT_FOUND|Cannot find module|Class "[^"]+" not found|Error: Class|ParseError|SyntaxError|Fatal error/i;
-const IS_TEST_PATH = /(^|\/)(tests?|spec|__tests__)\/|[._-](test|spec)\.[a-z]+$|Test\.php$/i;
+const IS_TEST_PATH = /(^|\/)(tests?|spec|__tests__|integration_test)\/|[._-](test|spec)\.[a-z]+$|Test\.php$/i;
 // "A::t1 ; B::t2" -> ["t1", "t2"]: the part a filter matches on.
 const refNames = ref => String(ref || '').split(';').map(g => g.trim()).filter(Boolean).map(g => g.split('::').pop().trim()).filter(Boolean);
 const filterCmd = name => (CFG.testCmd && CFG.testFilter ? `${CFG.testCmd} ${CFG.testFilter.split('{name}').join(name)}` : null);
@@ -251,7 +251,7 @@ function shellRun(command) {
 // Runs every test an item names. { runs, passed, noTests }.
 function runNamed(item) {
   const runs = refNames(item.test_ref).map(n => shellRun(filterCmd(n)));
-  const noTests = runs.some(r => /No tests (executed|found)/i.test(r.output));
+  const noTests = runs.some(r => /No tests (executed|found|ran)|No tests match/i.test(r.output));
   return { runs, passed: runs.length > 0 && runs.every(testRunPassed), noTests };
 }
 const tail = (t, n = 600) => String(t || '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').slice(-n);

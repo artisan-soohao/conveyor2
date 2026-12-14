@@ -38,7 +38,7 @@ function detect(repo) {
   const inApp = (...p) => path.join(repo, app, ...p);
   const cd = app === '.' ? '' : `cd ${app} && `;
 
-  let testCmd = null, setup = [], lockfiles = [], stack = 'unknown';
+  let testCmd = null, filter = null, setup = [], lockfiles = [], stack = 'unknown';
   if (fs.existsSync(inApp('artisan'))) { stack = 'laravel'; testCmd = 'php artisan test'; }
   else if (fs.existsSync(inApp('composer.json'))) { stack = 'php'; testCmd = 'vendor/bin/phpunit'; }
   if (fs.existsSync(inApp('composer.lock'))) { setup.push(`${cd}composer install --no-interaction --no-progress`); lockfiles.push(path.posix.join(app, 'composer.lock')); }
@@ -61,6 +61,8 @@ function detect(repo) {
     const tool = isFlutter ? `${fvm ? 'fvm ' : ''}flutter` : 'dart';
     stack = isFlutter ? 'flutter' : 'dart';
     testCmd = `${tool} test`;
+    // One named test, for the review engine's own runs. Double quotes work in sh and cmd alike.
+    filter = '--plain-name "{name}"';
     setup.push(`${cd}${tool} pub get`);
     if (fs.existsSync(inApp('pubspec.lock'))) lockfiles.push(path.posix.join(app, 'pubspec.lock'));
     if (fvm) guessed.push('Flutter version pinned with FVM: commands run through `fvm flutter`');
@@ -94,7 +96,7 @@ function detect(repo) {
     } else if (sqliteMemory) guessed.push('tests use SQLite in memory, so slots need no database of their own');
     else if (testingEnv) guessed.push('tests use .env.testing; check it does not point at your dev database');
   }
-  return { provider, base, protected: protectedB, app, stack, testCmd, probe, setup, mirror, lockfiles, copy, envSet, guessed, questions };
+  return { provider, base, protected: protectedB, app, stack, testCmd, filter, probe, setup, mirror, lockfiles, copy, envSet, guessed, questions };
 }
 
 const q = v => (v === null || v === undefined ? 'null' : /^[A-Za-z0-9_./-]+$/.test(String(v)) && !/^(true|false|null|\d+)$/.test(String(v)) ? String(v) : JSON.stringify(String(v)));
@@ -130,7 +132,7 @@ function toYaml(c) {
   L.push('', 'stages:', '  plan:', `    approval: ${c.planApproval}         # auto, or gated (wait for conveyor_approve_plan); scheduled runs are always auto`);
   L.push('  implement:', '    skill: null             # a skill with your coding standards, if you have one');
   L.push('  review:', '    skill: null             # a skill with your review standards, if you have one', '    max_fix_loops: 2');
-  L.push('  test:', `    command: ${q(c.testCmd)}`, `    cwd: ${q(c.app)}`, ...(c.probe ? [`    probe: ${q(c.probe)}     # conveyor_doctor runs this to prove the tests start`] : []), '    infra_signatures: []    # regexes that mean "environment broken", not "test failed"');
+  L.push('  test:', `    command: ${q(c.testCmd)}`, `    cwd: ${q(c.app)}`, ...(c.filter ? [`    filter: ${q(c.filter)}     # runs one named test ({name}); the review checks a goal's own test itself`] : []), ...(c.probe ? [`    probe: ${q(c.probe)}     # conveyor_doctor runs this to prove the tests start`] : []), '    infra_signatures: []    # regexes that mean "environment broken", not "test failed"');
   L.push('', 'notify:', '  desktop: true', '  tracker_comment: true', '');
   return L.join('\n');
 }
@@ -159,6 +161,8 @@ function init({ repo, answers = {}, overwrite = false }) {
     planApproval: a.plan_approval || 'auto',
     testCmd: a.test_command || d.testCmd,
     probe: a.test_probe || (a.test_command && a.test_command !== d.testCmd ? a.test_command : d.probe),
+    // The detected filter belongs to the detected command: a different test command drops it.
+    filter: a.test_filter || (a.test_command && a.test_command !== d.testCmd ? null : d.filter),
     app: a.test_cwd || d.app,
   };
   fs.mkdirSync(path.dirname(p), { recursive: true });

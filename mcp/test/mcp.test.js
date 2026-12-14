@@ -356,6 +356,11 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     check(f.setup.includes('cd mobile && flutter pub get') && f.lockfiles.includes('mobile/pubspec.lock'), 'Flutter slots run pub get, keyed on pubspec.lock', JSON.stringify([f.setup, f.lockfiles]));
     check(!f.envSet && f.copy.includes('mobile/.env'), 'a Flutter app gets its .env copied but no slot database', JSON.stringify([f.envSet, f.copy]));
     check(!f.questions.some(x => /test\/ folder/.test(x)), 'a Flutter app with a test/ folder is not asked about tests');
+    const fw = init({ repo: fr, answers: { no_slot_database: true } });
+    const fy = fs.readFileSync(fw.path, 'utf8');
+    check(fy.includes('filter: "--plain-name \\"{name}\\""') && fy.includes('cwd: mobile'), 'init writes the Flutter name filter and the app folder', fy.match(/(filter|cwd): .*/g));
+    const fw2 = init({ repo: fr, answers: { test_command: 'make test' }, overwrite: true });
+    check(!/^\s*filter:/m.test(fs.readFileSync(fw2.path, 'utf8')), 'a different test command drops the detected filter');
     fs.writeFileSync(path.join(fr, 'mobile', '.fvmrc'), '{"flutter":"3.24.0"}');
     f = detect(fr);
     check(f.testCmd === 'fvm flutter test' && f.setup.includes('cd mobile && fvm flutter pub get'), 'an FVM-pinned Flutter app runs through fvm', JSON.stringify([f.testCmd, f.setup]));

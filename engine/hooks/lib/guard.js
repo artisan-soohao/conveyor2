@@ -160,7 +160,7 @@ function checkMcpWrite(input) {
 
 // ---------------------------------------------------------------- file writes
 
-const TEST_PATTERNS = [/(^|\/)tests?\//i, /(^|\/)__tests__\//, /(^|\/)spec\//, /Test\.php$/, /_test\.(go|py|rb|js|ts)$/, /(^|\/)test_[^/]+\.py$/, /\.(spec|test)\.[cm]?[jt]sx?$/];
+const TEST_PATTERNS = [/(^|\/)tests?\//i, /(^|\/)__tests__\//, /(^|\/)spec\//, /(^|\/)integration_test\//, /Test\.php$/, /_test\.(go|py|rb|js|ts|dart)$/, /(^|\/)test_[^/]+\.py$/, /\.(spec|test)\.[cm]?[jt]sx?$/];
 function isTestPath(p) { return TEST_PATTERNS.some(re => re.test(p.replace(/\\/g, '/'))); }
 
 function checkWrite(input) {

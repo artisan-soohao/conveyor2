@@ -119,6 +119,7 @@ expectAllow('Jira comment untouched', 'mcp-write', { tool_name: 'mcp__atlassian_
 console.log('\nfile writes: by agent, and only inside the slot');
 setup({});
 expectDeny('implementer editing a test', 'write', write('conveyor2:conveyor-implementer', path.join(slot, 'tests/Feature/CheckoutTest.php')));
+expectDeny('implementer editing a Flutter integration test', 'write', write('conveyor2:conveyor-implementer', path.join(slot, 'integration_test/app_test.dart')));
 expectDeny('test author editing source', 'write', write('conveyor2:conveyor-test-author', path.join(slot, 'app/Services/Checkout.php')));
 expectDeny('reviewer writing', 'write', write('conveyor2:conveyor-reviewer', path.join(slot, 'app/X.php')));
 expectDeny('planner writing', 'write', write('conveyor-planner', path.join(slot, 'app/X.php')));
@@ -129,6 +130,9 @@ expectAllow('implementer editing source', 'write', write('conveyor2:conveyor-imp
 expectAllow('implementer, relative path in slot', 'write', write('conveyor2:conveyor-implementer', 'app/Services/Checkout.php'));
 expectAllow('test author editing a test', 'write', write('conveyor2:conveyor-test-author', path.join(slot, 'tests/Feature/CheckoutTest.php')));
 expectAllow('test author, jest spec', 'write', write('conveyor2:conveyor-test-author', path.join(slot, 'src/cart.test.ts')));
+expectAllow('test author, Flutter test', 'write', write('conveyor2:conveyor-test-author', path.join(slot, 'mobile/test/cart_test.dart')));
+expectAllow('test author, Flutter integration test', 'write', write('conveyor2:conveyor-test-author', path.join(slot, 'integration_test/app_test.dart')));
+expectDeny('test author editing Dart source', 'write', write('conveyor2:conveyor-test-author', path.join(slot, 'lib/cart.dart')));
 expectAllow('writing .env.example', 'write', write('conveyor2:conveyor-implementer', path.join(slot, '.env.example')));
 expectAllow('orchestrator writing into the run dir', 'write', { tool_name: 'Write', tool_input: { file_path: path.join(runDir, 'goals.json') } });
 setup({ fix_loop_tests_unlocked: true });

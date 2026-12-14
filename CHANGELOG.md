@@ -1,12 +1,19 @@
 # Changelog
 
-## Unreleased: Flutter and Dart in conveyor_init
+## Unreleased: Flutter and Dart
 
 - **`conveyor_init` detects Flutter and Dart projects** from `pubspec.yaml`, at the root or in one subfolder:
   setup `flutter pub get` (or `dart pub get`), lockfile `pubspec.lock` when committed, test command
   `flutter test` (or `dart test`). A project pinned with FVM (`.fvmrc` or `.fvm/fvm_config.json`) runs
   through `fvm flutter`. No slot database is set up; a `.env` is still copied into each slot. A project
   without a `test/` folder is asked how it runs its tests.
+- **Flutter and Dart test runs count as evidence in review.** The review engine reads `flutter test` / `dart test`
+  output: `+N: All tests passed!` is a pass; `Some tests failed.` and `No tests ran.` are not. Before this every
+  test-proven goal of a Flutter run came out unproven and the run ended `needs_help`.
+- **`_test.dart` and `integration_test/` are test files** for the guard (test author may write them, implementer
+  may not) and for routing review findings.
+- **init sets `stages.test.filter: --plain-name "{name}"`** for Flutter and Dart, so the review engine can run a
+  goal's own test itself. A different `test_command` answer drops it; `test_filter` sets one.
 
 ## Unreleased: update from the panel
 
