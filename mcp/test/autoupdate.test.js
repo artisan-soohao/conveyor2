@@ -75,5 +75,11 @@ console.log('\nautoupdate: server start');
 }
 
 fs.rmSync(HOME, { recursive: true, force: true });
+
+// The installer updates the copy that is running, not the first npm's global folder.
+check(au.ownPrefix('C:\\Users\\u\\AppData\\Roaming\\Flock\\node-global\\26\\node_modules\\@artisan\\conveyor2-mcp\\mcp', 'win32') === 'C:\\Users\\u\\AppData\\Roaming\\Flock\\node-global\\26', 'windows: prefix is the folder holding node_modules', au.ownPrefix('C:\\Users\\u\\AppData\\Roaming\\Flock\\node-global\\26\\node_modules\\@artisan\\conveyor2-mcp\\mcp', 'win32'));
+check(au.ownPrefix('/usr/local/lib/node_modules/@artisan/conveyor2-mcp/mcp', 'linux') === '/usr/local', 'unix: prefix drops lib/node_modules');
+check(au.ownPrefix('/home/u/src/conveyor2/mcp', 'linux') === null, 'a dev checkout has no prefix (plain -g)');
+
 console.log(failed ? `\n${failed} failed` : '\nall passed');
 process.exit(failed ? 1 : 0);

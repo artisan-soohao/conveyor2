@@ -945,6 +945,15 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     cur('dead');
     check(fs.readFileSync(path.join(pdir, 'dead', 'run.json'), 'utf8') === before, 'a second read changes nothing');
 
+    // conveyor_resume only: suite — a finished run with a PR can re-run its suite; nothing else can.
+    const fin = (status, pr) => ({ state: 'finished', outcome: { status, ...(pr ? { pr_url: 'https://x/pr/1' } : {}) } });
+    check(runsm.whyNotResumable(fin('needs_help', true), 'explicit') && runsm.whyNotResumable(fin('needs_help', true), 'suite') === null
+      && runsm.whyNotResumable(fin('pr_opened', true), 'suite') === null, 'a needs_help or pr_opened run with a PR: not resumable, but its suite can re-run');
+    check(/no PR/.test(runsm.whyNotResumable(fin('needs_help', false), 'suite') || '') && /needs_help or pr_opened/.test(runsm.whyNotResumable(fin('blocked', true), 'suite') || '')
+      && /still running/.test(runsm.whyNotResumable({ state: 'running' }, 'suite') || ''), 'suite only refuses a run without a PR, a blocked one, a running one');
+    let badOnly = ''; try { runsm.resume('dead', { only: 'review' }); } catch (e) { badOnly = e.message; }
+    check(/only must be "suite"/.test(badOnly), 'only accepts suite and nothing else', badOnly);
+
     ghost('live', { state: 'running', launcher_pid: process.pid, launcher_started_at: meStarted });
     check(cur('live').state === 'running' && disk('live').state === 'running', 'a run whose launcher pid is alive (same start time) stays running');
     ghost('liveold', { state: 'running', launcher_pid: process.pid });

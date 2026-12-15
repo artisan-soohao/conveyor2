@@ -138,6 +138,43 @@ console.log('\nprepare runs on every claim');
   slots.release(pc, p3.slot);
 }
 
+console.log('\na branch held by a stale worktree (moved project) is freed');
+{
+  const holds = b => g(['worktree', 'list', '--porcelain'], repo).split(/\r?\n/).includes(`branch refs/heads/${b}`);
+  // An old slot of a copy of this repo that has since moved: still registered here, its .git points elsewhere.
+  const mkStale = (name, b) => {
+    const wt = path.join(tmp, 'old-slots', name);
+    g(['worktree', 'add', '-q', '-b', b, wt, 'origin/main'], repo);
+    fs.rmSync(path.join(wt, '.git'), { force: true });   // hidden on Windows: cannot be overwritten in place
+    fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${path.join(tmp, 'Herd', 'app', '.git', 'worktrees', name)}\n`);
+    return wt;
+  };
+  slots.release(cfg, 'slot-1'); slots.release(cfg, 'slot-2');
+  const old = mkStale('slot-9', 'conveyor/stale-a');
+  check(holds('conveyor/stale-a'), 'setup: the stale worktree holds the branch');
+  const c = slots.claim(cfg, { task: 'STALE-A', branch: 'conveyor/stale-a' });
+  check(c.ok && g(['rev-parse', '--abbrev-ref', 'HEAD'], c.path) === 'conveyor/stale-a',
+    'claim frees it and checks the branch out in the slot', JSON.stringify(c));
+  check((c.released_worktrees || []).some(r => r.action === 'unregistered' && /slot-9/.test(r.path)) && fs.existsSync(path.join(old, 'app.txt')),
+    'the claim reports it; the old folder stays on disk', JSON.stringify(c.released_worktrees));
+
+  const dirty = mkStale('slot-8', 'conveyor/stale-b');
+  fs.writeFileSync(path.join(dirty, 'unsaved.txt'), 'x\n');
+  let e8 = null; try { slots.releaseBranch(repo, 'conveyor/stale-b', path.join(tmp, 'elsewhere')); } catch (x) { e8 = x; }
+  check(e8 && e8.code === 'BRANCH_IN_USE' && /uncommitted changes/.test(e8.message) && holds('conveyor/stale-b'), 'a stale worktree with uncommitted work is named and left alone', e8 && e8.message);
+
+  const live = path.join(tmp, 'live-wt');
+  g(['worktree', 'add', '-q', '-b', 'conveyor/stale-c', live, 'origin/main'], repo);
+  let e7 = null; try { slots.releaseBranch(repo, 'conveyor/stale-c', path.join(tmp, 'elsewhere')); } catch (x) { e7 = x; }
+  check(e7 && e7.code === 'BRANCH_IN_USE' && /another worktree of this repo/.test(e7.message) && holds('conveyor/stale-c'), 'a live worktree of this repo is never touched', e7 && e7.message);
+
+  const gone = mkStale('slot-6', 'conveyor/stale-d');
+  fs.rmSync(gone, { recursive: true, force: true });
+  const r6 = slots.releaseBranch(repo, 'conveyor/stale-d', path.join(tmp, 'elsewhere'));
+  check(!holds('conveyor/stale-d'), 'a worktree whose folder is gone is pruned', JSON.stringify(r6));
+  slots.release(cfg, c.slot);
+}
+
 console.log('\nCLI');
 const cli = spawnSync('node', [path.join(__dirname, '..', 'lib', 'slots.js'), 'status', '--repo', repo], { encoding: 'utf8', env: process.env });
 let out = null; try { out = JSON.parse(cli.stdout); } catch {}

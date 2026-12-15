@@ -255,6 +255,12 @@ function claimedSlot(r) {
 function whyNotResumable(r, how = 'start') {
   if (r.state === 'running' || r.state === 'starting') return `it is still running`;
   const st = r.outcome && r.outcome.status;
+  // 'suite' (conveyor_resume only: "suite"): re-test the branch of a run that ended with a PR.
+  if (how === 'suite') {
+    if (!['needs_help', 'pr_opened'].includes(st)) return `only a run that ended needs_help or pr_opened can re-run its suite (this one: ${st || r.state})`;
+    if (!(r.outcome && r.outcome.pr_url)) return 'it has no PR, so there is no branch to re-test: start it again';
+    return null;
+  }
   if (r.state === 'interrupted' || st === 'interrupted') return null;
   const afterClaim = ['env_failed', ...(how === 'explicit' ? ['blocked'] : [])];
   if (afterClaim.includes(st)) return claimedSlot(r) ? null : `it ended ${st} before claiming a slot, so there is nothing to continue: start it again`;
@@ -275,7 +281,7 @@ function start(opts) {
   return withLock(home(), () => startLocked(opts));
 }
 
-function startLocked({ repo, task, resumeOf, scheduled, fresh, reason, auto }) {
+function startLocked({ repo, task, resumeOf, scheduled, fresh, reason, auto, only = null }) {
   try { expireApprovals({ except: resumeOf ? resumeOf.id : null }); } catch { }   // free slots held past their approval wait before this run needs one
   const cfg = config.load(repo);
   // Scheduled runs are unattended: the plan is prepared and posted as a record,
@@ -331,13 +337,13 @@ function startLocked({ repo, task, resumeOf, scheduled, fresh, reason, auto }) {
   // the plan is redone only if the ticket text changed, or with `fresh`.
   let reuse = null;
   if (!resumeOf && !fresh && !text && resumeLib.ticketSource(cfg.store.runs, key)) { reuse = 'ticket'; resume = true; resumeReason = 'ticket_checkpoint'; }
-  writeJson(path.join(dir, 'task.json'), { key, text, branch, resume, resume_of: resumeOf ? resumeOf.id : null, resume_reason: resumeReason, reuse,
+  writeJson(path.join(dir, 'task.json'), { key, text, branch, resume, resume_of: resumeOf ? resumeOf.id : null, resume_reason: resumeReason, reuse, ...(only ? { only } : {}),
     scheduled: !!scheduled, scheduler_label: scheduled && scheduled.label ? scheduled.label : (scheduled ? cfg.scheduler.label : null) });
   writeJson(path.join(dir, 'journal.json'), {});
   const run = {
     id, key, text, branch, repo: cfg.project.repo, project: cfg.project.slug,
     state: 'starting', started_at: new Date().toISOString(), resume_of: resumeOf ? resumeOf.id : null,
-    resume_reason: resumeReason, reuse, resume_from_stage: resumeOf ? prevJournal.stage || resumeOf.stage || null : null,
+    resume_reason: resumeReason, reuse, ...(only ? { only } : {}), resume_from_stage: resumeOf ? prevJournal.stage || resumeOf.stage || null : null,
     auto_resumes: auto ? (resumeOf.auto_resumes || 0) + 1 : 0,
     claude, engine: ENGINE,
   };
@@ -364,13 +370,16 @@ function approvePlan(id) {
   return start({ repo: r.repo, resumeOf: r, reason: 'plan_approved' });
 }
 
-/* conveyor_resume: continue a stopped run from its last completed stage. */
-function resume(id) {
+/* conveyor_resume: continue a stopped run from its last completed stage.
+ * only: 'suite' re-runs just the suite on the PR branch of a finished run, then updates the PR. */
+function resume(id, { only = null } = {}) {
+  if (only && only !== 'suite') throw new Error(`only must be "suite", not "${only}"`);
   const r = current(findRun(id));
-  const why = whyNotResumable(r, 'explicit');
+  const why = whyNotResumable(r, only === 'suite' ? 'suite' : 'explicit');
   if (why) throw new Error(`run ${id} cannot be resumed: ${why}.`);
   const last = latestFor(r.key, r.repo);
   if (last && last.id !== r.id) throw new Error(`run ${id} is not the latest run of ${r.key} (${last.id} is${last.resume_of === r.id ? ', and it already continues this one' : ''}). Resume that one instead.`);
+  if (only === 'suite') return start({ repo: r.repo, resumeOf: r, reason: 'suite_only', only });
   return start({ repo: r.repo, resumeOf: r, reason: (r.outcome && r.outcome.reason) || 'resumed' });
 }
 

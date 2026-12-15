@@ -24,10 +24,10 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
-const { readJson, writeJson, hiddenConsole, treeOpts } = require('../engine/lib/common');
+const { readJson, writeJson, hiddenConsole, treeOpts, bash } = require('../engine/lib/common');
 const claudeLib = require('../engine/lib/claude');
 const settings = require('../engine/lib/settings');
-const { changedTests } = require('../engine/skills/run/lib/changed-tests');
+const suiteCmd = require('../engine/skills/run/lib/suite-cmd');
 
 const IS_TEST_PATH = /(^|[\\/])(tests?|spec|__tests__|integration_test)[\\/]|[._-](test|spec)\.[a-z]+$|Test\.php$/i;
 
@@ -92,10 +92,12 @@ function nodeAsync(ctx, script, args, opts = {}) {
     child.on('close', code => resolve({ code, out, err }));
   });
 }
-function shellAsync(ctx, command, cwd, outFile) {
+/* withBash: run through bash (Git Bash on Windows), for commands built in sh syntax. */
+function shellAsync(ctx, command, cwd, outFile, { withBash = false } = {}) {
   return new Promise(resolve => {
     const fd = fs.openSync(outFile, 'w');
-    const child = spawn(command, hiddenConsole(treeOpts({ cwd, env: ctx.env, shell: true, stdio: ['ignore', fd, fd] })));
+    const opts = hiddenConsole(treeOpts({ cwd, env: ctx.env, stdio: ['ignore', fd, fd], ...(withBash ? {} : { shell: true }) }));
+    const child = withBash ? spawn(bash(), ['-c', command], opts) : spawn(command, opts);
     ctx.onChild(child);
     child.on('error', e => { fs.closeSync(fd); resolve({ code: null, error: e.message }); });
     child.on('close', code => { fs.closeSync(fd); resolve({ code }); });
@@ -188,7 +190,8 @@ async function reviewAndSuite(ctx) {
   };
 
   try {
-    let stage = j0.checkpoints && j0.checkpoints.REVIEW && j0.stage === 'SUITE' ? 'SUITE' : 'REVIEW';
+    // A suite-only re-run (conveyor_resume only: suite) starts at SUITE even with no REVIEW checkpoint (review was off).
+    let stage = j0.stage === 'SUITE' && ((j0.checkpoints && j0.checkpoints.REVIEW) || j0.suite_only) ? 'SUITE' : 'REVIEW';
     let lastReview = null, lastFile = null;
     for (;;) {
       if (ctx.stopped()) return writeOutcome(ctx, { status: 'stopped' });
@@ -227,18 +230,16 @@ async function reviewAndSuite(ctx) {
         continue;
       }
 
-      // SUITE: run it here, so green is observed by code. Only the test files the diff changed.
+      // SUITE: run it here, so green is observed by code.
       journal(ctx, 'set', 'stage', 'SUITE');
-      const narrowed = changedTests({ repo: ctx.slot, base: baseRef, command: test.command, cwd: test.cwd || '.' });
-      if (!narrowed.command) {
-        const j0s = readJson(path.join(ctx.runDir, 'journal.json'), {});
-        const unc = (j0s.checkpoints && j0s.checkpoints.TESTS && j0s.checkpoints.TESTS.uncovered) || [];
-        if (unc.length) return writeOutcome(ctx, { status: 'needs_help', reason: `no test file in the diff, and the test author left criteria uncovered: ${JSON.stringify(unc).slice(0, 300)}` });
-        journal(ctx, 'checkpoint', 'SUITE', JSON.stringify({ result: 'green', by: 'pipeline', skipped: 'no test file in the diff' }));
-        return writeOutcome(ctx, { status: 'green', review: lastFile, suite_skipped: 'no test file in the diff', ...(unavailable ? { review_unavailable: unavailable } : {}) });
-      }
+      // Only the task's own tests (stages.test.scope: related), chosen by rule; CI runs the whole suite.
+      const smb = git(ctx, ['merge-base', 'HEAD', baseRef]);
+      if (!smb.ok) return writeOutcome(ctx, { status: 'needs_help', reason: `no merge-base with ${baseRef}: ${smb.err}` });
+      const suite = suiteCmd.build({ repo: ctx.slot, base: smb.out, test, goals: readJson(path.join(ctx.runDir, 'goals.json'), null) });
+      if (!suite.command) return writeOutcome(ctx, { status: 'needs_help', reason: 'no test files for this task (stages.test.scope: related found none on the branch or in goals)' });
       const outFile = path.join(ctx.runDir, 'suite.out');
-      const s = await shellAsync(ctx, narrowed.command, path.resolve(ctx.slot, test.cwd || '.'), outFile);
+      // the related command is built in sh syntax (quoting, a for loop): bash, also on Windows
+      const s = await shellAsync(ctx, suite.command, path.resolve(ctx.slot, suite.cwd || '.'), outFile, { withBash: suite.scope === 'related' });
       if (ctx.stopped()) return writeOutcome(ctx, { status: 'stopped' });
       const output = fs.existsSync(outFile) ? fs.readFileSync(outFile, 'utf8') : '';
       const cr = spawnSync(process.execPath, [path.join(ctx.engineDir, 'skills', 'run', 'lib', 'classify-red.js'),
@@ -247,9 +248,10 @@ async function reviewAndSuite(ctx) {
       const suiteTail = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').slice(-3000);
       if (verdict === 'infra') return writeOutcome(ctx, { status: 'needs_help', reason: 'the suite failed for an environment reason (infra signature)', suite_tail: suiteTail });
       if (verdict === 'assertion') {
+        if (j0.suite_only) return writeOutcome(ctx, { status: 'needs_help', reason: 'suite red on the PR branch (suite-only re-run: no fixes)', suite_tail: suiteTail });
         if (!spend()) return writeOutcome(ctx, { status: 'needs_help', reason: `suite red and fix budget (${maxLoops}) spent`, suite_tail: suiteTail });
         const bad = take('implementer', await callAgent(ctx, 'implementer', fixPrompt(ctx, 'implementer', [],
-          `The branch's tests (${narrowed.command}) are red after the review passed. Make it green without weakening a test. Its output ends:\n\`\`\`\n${suiteTail}\n\`\`\``)));
+          `The ${suite.scope === 'full' ? 'full test suite' : "task's own tests"} (${suite.command}) are red after the review passed. Make it green without weakening a test. Its output ends:\n\`\`\`\n${suiteTail}\n\`\`\``)));
         if (bad) return writeOutcome(ctx, { ...bad, suite_tail: suiteTail });
         stage = 'REVIEW'; continue;
       }
@@ -257,7 +259,7 @@ async function reviewAndSuite(ctx) {
       const j = readJson(path.join(ctx.runDir, 'journal.json'), {});
       const uncovered = (j.checkpoints && j.checkpoints.TESTS && j.checkpoints.TESTS.uncovered) || [];
       if (uncovered.length) return writeOutcome(ctx, { status: 'needs_help', reason: `suite green, but the test author left criteria uncovered: ${JSON.stringify(uncovered).slice(0, 300)}` });
-      journal(ctx, 'checkpoint', 'SUITE', JSON.stringify({ result: 'green', by: 'pipeline' }));
+      journal(ctx, 'checkpoint', 'SUITE', JSON.stringify({ result: 'green', scope: suite.scope, files: suite.files, by: 'pipeline' }));
       return writeOutcome(ctx, { status: 'green', review: lastFile, ...(unavailable ? { review_unavailable: unavailable } : {}) });
     }
   } catch (e) {
@@ -272,13 +274,18 @@ async function reviewAndSuite(ctx) {
  * the draft PR and the Jira comment carry the unproven goals for the human reviewer.
  * A review that ran and rejected the work, or a red suite, keeps needs_help.
  */
+/*
+ * An open PR means done. A run that ended needs_help but has its PR open is recorded as pr_opened:
+ * the PR (a draft) carries what is still open, and a human reviews it. needs_help is left for runs
+ * with no PR (the push or the PR itself failed); env_failed and the rest are untouched.
+ * What was still open is kept on the outcome as `open_items`.
+ */
 function doneWithPr(outcome, j) {
   if (!outcome || outcome.status !== 'needs_help' || !outcome.pr_url) return outcome;
-  const why = j && j.review_unavailable;
-  const suite = j && j.checkpoints && j.checkpoints.SUITE;
-  if (!why || !suite || (suite.result && suite.result !== 'green')) return outcome;
-  return { ...outcome, status: 'pr_opened', draft: true, review_unavailable: why,
-    summary: `${outcome.summary || 'PR opened'} (draft: review not run, ${why}; a human reviews it)` };
+  const why = (j && j.review_unavailable) ? `review not run: ${j.review_unavailable}` : (outcome.reason || outcome.summary || null);
+  return { ...outcome, status: 'pr_opened', draft: true, open_items: why,
+    ...(j && j.review_unavailable ? { review_unavailable: j.review_unavailable } : {}),
+    summary: `${outcome.summary || 'PR opened'} (draft; open items are in the PR for a human to review)` };
 }
 
 module.exports = { doneWithPr, reviewAndSuite, route, owner, fixPrompt, agentDef, AGENT_SCHEMA };

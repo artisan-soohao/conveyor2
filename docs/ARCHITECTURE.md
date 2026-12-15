@@ -73,7 +73,7 @@ session's. A resumed run at REVIEW or SUITE hands over the same way.
 
 Review engine: every round is one code review of the full branch diff. The reviewer judges each open goal
 and earlier finding from the code (proven / unproven, with a reason) and reports new defects. No tests are
-run and no proofs are checked; SUITE then runs only the test files the diff changed (`changed-tests.js`).
+run and no proofs are checked; SUITE then runs only the task's own tests (`suite-cmd.js`).
 
 ## Classify (deterministic first)
 

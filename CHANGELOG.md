@@ -9,9 +9,45 @@
   go to the test author. `--test-cmd`, `--test-cwd`, `--test-filter`, `--full-review`, `CONVEYOR_VERIFY_MODEL`,
   `CONVEYOR_AUDIT_MODEL`, `CONVEYOR_REVIEW_TEST_FILTER` and `CONVEYOR_REVIEW_BASE_CHECK` are gone;
   `agents.models.verifier` / `auditor` are still accepted in config but ignored.
-- **SUITE runs only the branch's tests.** The test command gets the test files the diff added, modified or
-  renamed (`engine/skills/run/lib/changed-tests.js`), not the whole suite. A diff with no test file skips the
-  run (`suite_skipped`); uncovered criteria still end `needs_help`.
+
+## Unreleased: an open PR is done; draft PRs by default
+
+- **A run that opened a PR ends `pr_opened` (done)**, whatever is still open in it: an unproven goal, a red
+  suite, review rejected or not run. The launcher turns any `needs_help` that has a PR into `pr_opened`
+  (`doneWithPr`), keeps what was open as `open_items`, and the notification reads "PR opened (open items)".
+  `needs_help` is left for code with no PR (the push or the PR tool failed); `env_failed` and the other
+  endings are unchanged. The Jira label follows (`conveyor-pr-open`).
+- **The PR looks normal.** Title `<KEY>: <summary>`, never `[needs help]` or `[review not run]`; what is
+  still open goes in an **Open items** section of the usual body, right after what changed and why.
+- **Every PR opens as a draft** (`scm.pr.draft`, default `true`). With `draft: false`, a run with nothing
+  open opens it ready for review; one with open items is still a draft.
+
+## Unreleased: a moved project's old slots no longer block a run
+
+- **A branch held by a stale worktree is freed at claim** (`releaseBranch` in `engine/lib/slots.js`). When a
+  project folder is moved or renamed (e.g. `Herd/` to `Flock/`), its old slots stay registered as worktrees
+  and can still hold a task's branch, so git refuses to check it out in the new slot and the run ended
+  `env_failed`. Now, before the checkout: a worktree whose folder is gone is pruned; one whose `.git` points
+  at another copy of the repo and has no uncommitted work is unregistered (its folder stays on disk) and the
+  claim reports it as `released_worktrees`. One with uncommitted work, or a live worktree of this repo, is
+  named in a clear `BRANCH_IN_USE` error and left alone.
+
+## Unreleased: test only what the task touched; re-run only the suite
+
+- **The suite step runs the task's own tests, not the whole suite** (`stages.test.scope`, default `related`).
+  Which tests is decided by rule, not by the agent (`engine/skills/run/lib/suite-cmd.js`): the test files the
+  branch adds, changes or renames against the merge-base (committed, uncommitted or untracked), plus test files
+  named in `goals.json`. None found: needs help ("no test files for this task"), never a green whole-suite run.
+  PHP runners (phpunit, `artisan test`, pest) get one invocation per file, other runners all files at once
+  (`stages.test.files_per_run` overrides). `cd <dir> && <cmd>` and `stages.test.cwd` are honoured. In the
+  pipeline runner the command runs through bash, also on Windows. `scope: full` keeps the old behaviour; CI on
+  the PR still runs everything. Why: whole suites on a dev machine were slow and failed on services the slot
+  lacks (TM-1602: Feature suite cut off at 9%, 73 Unit failures from a missing redis-server) while the task's
+  own tests were green.
+- **`conveyor_resume` with `only: "suite"`** re-runs just the suite on the PR branch of a run that ended
+  `needs_help` or `pr_opened`, then updates that PR. No planning, no implement, no review round, no code
+  changes: every earlier stage is kept even if the config or branch changed, the fix budget is spent, so a red
+  suite stays `needs_help`. Only the ticket's latest run, and only one with a PR.
 
 ## Unreleased: review switch, an open PR means done
 

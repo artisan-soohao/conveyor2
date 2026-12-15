@@ -220,7 +220,7 @@ function finish(code, err) {
   clearInterval(stopWatch);
   require('./lean').cleanup(lean.files);
   const j = readJson(path.join(runDir, 'journal.json'), {});
-  // An open PR with review off or unable to run (suite green) is done, not needs_help.
+  // An open PR is done (pr_opened), not needs_help: the draft PR says what is still open.
   let outcome = require('./pipeline').doneWithPr(j.outcome || null, j);
   // Stopped by a usage/rate limit: interrupted, with the time it resets, so the
   // MCP server resumes it from its last completed stage after that (runs.autoResume).

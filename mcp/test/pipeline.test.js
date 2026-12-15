@@ -37,7 +37,7 @@ check(JSON.stringify(r.implementer.map(b => b.id)) === '["F1","G1","G2"]', 'sour
 check(JSON.stringify(r.test_author.map(b => b.id)) === '["F2"]', 'findings on a test path go to the test author', r.test_author.map(b => b.id));
 
 // ---------- a project, its remote, a slot ----------
-function setup(name, extraCfg = {}) {
+function setup(name, extraCfg = {}, { noTests = false } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), `conveyor2-pipe-${name}-`));
   const remote = path.join(tmp, 'remote.git');
   g(['init', '-q', '--bare', '-b', 'main', remote], tmp);
@@ -48,8 +48,10 @@ function setup(name, extraCfg = {}) {
   fs.writeFileSync(path.join(slot, 'f.js'), 'a\n'); g(['add', '.'], slot); g(['commit', '-qm', 'base'], slot);
   g(['remote', 'add', 'origin', remote], slot); g(['push', '-q', 'origin', 'main'], slot); g(['fetch', '-q', 'origin'], slot);
   g(['checkout', '-qb', 'conveyor/kb-9'], slot);
-  fs.writeFileSync(path.join(slot, 'f.js'), 'b\n'); fs.mkdirSync(path.join(slot, 'tests'));
-  fs.writeFileSync(path.join(slot, 'tests', 'f.test.js'), '// t\n'); g(['add', '.'], slot); g(['commit', '-qm', 'conveyor: KB-9 implement'], slot);
+  fs.writeFileSync(path.join(slot, 'f.js'), 'b\n');
+  // the task's own test: the suite step runs only test files the branch adds or changes
+  if (!noTests) { fs.mkdirSync(path.join(slot, 'test')); fs.writeFileSync(path.join(slot, 'test', 'f.test.js'), 'ok\n'); }
+  g(['add', '-A'], slot); g(['commit', '-qm', 'conveyor: KB-9 implement'], slot);
   const runDir = path.join(tmp, 'run'); fs.mkdirSync(runDir);
   const cfg = { project: { repo: slot }, limits: { stop_file: '.conveyor/STOP' }, store: { runs: path.join(tmp, 'runs') },
     scm: { remote: 'origin', base: 'main' }, agents: { models: { implementer: 'sonnet', test_author: 'sonnet' } },
@@ -119,24 +121,43 @@ async function runPipeline(s, scripts, opts = {}) {
     check(g(['status', '--porcelain'], s.slot) === '', 'slot left clean');
   }
 
+  // ---------- suite scope: only the task's own tests ----------
+  console.log('suite scope');
+  {
+    const s = setup('scope', { stages: { review: { max_fix_loops: 2 }, test: { command: 'node -e "console.log(process.argv.slice(1).join(\',\'))"' } } });
+    const { res, j } = await runPipeline(s, [PROVEN]);
+    const ran = fs.readFileSync(path.join(s.runDir, 'suite.out'), 'utf8');
+    check(res.status === 'green' && /test\/f\.test\.js/.test(ran) && j.checkpoints.SUITE.scope === 'related'
+      && JSON.stringify(j.checkpoints.SUITE.files) === '["test/f.test.js"]', 'related (default): the command gets only the branch\'s test files', { res, ran, suite: j.checkpoints.SUITE });
+  }
+  {
+    const s = setup('scope-none', {}, { noTests: true });
+    const { res } = await runPipeline(s, [PROVEN]);
+    check(res.status === 'needs_help' && /no test files for this task/.test(res.reason), 'no test file on the branch: needs_help, not a green whole-suite run', res);
+  }
+  {
+    const s = setup('scope-full', { stages: { review: { max_fix_loops: 2 }, test: { command: 'node -e "console.log(\'args:\' + process.argv.length)"', scope: 'full' } } }, { noTests: true });
+    const { res, j } = await runPipeline(s, [PROVEN]);
+    const ran = fs.readFileSync(path.join(s.runDir, 'suite.out'), 'utf8');
+    check(res.status === 'green' && /args:1/.test(ran) && j.checkpoints.SUITE.scope === 'full', 'scope: full runs the command as configured', { res, ran });
+  }
+
+  // ---------- suite only (conveyor_resume only: suite) ----------
+  {
+    const s = setup('suite-only', { stages: { review: { max_fix_loops: 2 }, test: { command: 'node -e "process.exit(1)"' } } });
+    const jp = path.join(s.runDir, 'journal.json');
+    fs.writeFileSync(jp, JSON.stringify({ ...readJson(jp), stage: 'SUITE', suite_only: true, fix_loops_used: 2 }));
+    const { res, agents } = await runPipeline(s, [PROVEN]);
+    check(res.status === 'needs_help' && /suite-only re-run/.test(res.reason) && agents.length === 0 && !fs.existsSync(path.join(s.runDir, 'review-r1.json')),
+      'suite only: starts at SUITE without a review, a red suite is needs_help, no agent touches the code', { res, agents: agents.length });
+  }
+
   // ---------- out of budget ----------
   {
     const s = setup('budget', { stages: { review: { max_fix_loops: 0 }, test: { command: 'node -e "0"' } } });
     const { res, agents } = await runPipeline(s, [UNPROVEN]);
     check(res.status === 'needs_help' && /budget/.test(res.reason), 'no budget: needs_help, no agent', res);
     check(agents.length === 0, 'no fix agent called without budget');
-  }
-
-  // ---------- suite: only the diff's test files ----------
-  {
-    const { changedTests } = require('../../engine/skills/run/lib/changed-tests');
-    const s = setup('narrow');
-    const n = changedTests({ repo: s.slot, base: 'origin/main', command: 'npm test --' });
-    check(JSON.stringify(n.files) === '["tests/f.test.js"]' && n.command === 'npm test -- tests/f.test.js', 'suite command narrowed to the test files in the diff', n);
-    g(['rm', '-q', 'tests/f.test.js'], s.slot); g(['commit', '-qm', 'drop test'], s.slot);
-    check(changedTests({ repo: s.slot, base: 'origin/main', command: 'x' }).command === null, 'no test file in the diff: nothing to run');
-    const { res, out } = await runPipeline(s, [PROVEN]);
-    check(res.status === 'green' && out.suite_skipped, 'no test file in the diff: suite skipped, green', out);
   }
 
   // ---------- suite: infra and uncovered ----------
@@ -211,12 +232,20 @@ async function runPipeline(s, scripts, opts = {}) {
     const pr = 'https://github.com/o/r/pull/1';
     const help = { status: 'needs_help', summary: 'goals unproven', pr_url: pr };
     const green = { result: 'green' };
+    const opened0 = { status: 'pr_opened', pr_url: pr };
     const d = pipeline.doneWithPr(help, { review_unavailable: 'review could not run: php.bat: command not found', checkpoints: { SUITE: green } });
     check(d.status === 'pr_opened' && d.draft === true && d.pr_url === pr && /php\.bat/.test(d.review_unavailable) && /draft/.test(d.summary), 'review unavailable + green suite + PR: done (pr_opened, draft)', d);
     check(pipeline.doneWithPr(help, { review_unavailable: 'review is switched off in Conveyor', checkpoints: { SUITE: green } }).status === 'pr_opened', 'review switched off + PR: done');
-    check(pipeline.doneWithPr(help, { checkpoints: { SUITE: green } }).status === 'needs_help', 'review ran and rejected the work: still needs_help');
-    check(pipeline.doneWithPr(help, { review_unavailable: 'x', checkpoints: {} }).status === 'needs_help', 'suite never green: still needs_help');
-    check(pipeline.doneWithPr(help, { review_unavailable: 'x', checkpoints: { SUITE: { result: 'red' } } }).status === 'needs_help', 'suite red: still needs_help');
+    const rej = pipeline.doneWithPr(help, { checkpoints: { SUITE: green } });
+    check(rej.status === 'pr_opened' && rej.draft === true && rej.open_items === 'goals unproven', 'review ran and rejected the work, PR open: done, the open items kept', rej);
+    check(pipeline.doneWithPr(help, { review_unavailable: 'x', checkpoints: {} }).status === 'pr_opened', 'suite never green, PR open: done');
+    const red = pipeline.doneWithPr({ ...help, reason: 'suite red and fix budget (2) spent' }, { checkpoints: { SUITE: { result: 'red' } } });
+    check(red.status === 'pr_opened' && /suite red/.test(red.open_items), 'suite red, PR open: done, with why in open_items', red);
+    const { message } = require('../notify');
+    check(message({ key: 'TM-1', outcome: red }).title === 'Conveyor: TM-1 PR opened (open items)' && message({ key: 'TM-1', outcome: opened0 }).title === 'Conveyor: TM-1 PR opened',
+      'the notification says PR opened, and (open items) when there are some');
+    const env = { status: 'env_failed', summary: 'slot setup failed', pr_url: null };
+    check(pipeline.doneWithPr(env, {}) === env, 'env_failed is untouched');
     check(pipeline.doneWithPr({ ...help, pr_url: null }, { review_unavailable: 'x', checkpoints: { SUITE: green } }).status === 'needs_help', 'no PR: still needs_help');
     const opened = { status: 'pr_opened', pr_url: pr };
     check(pipeline.doneWithPr(opened, {}) === opened && pipeline.doneWithPr(null, {}) === null, 'other outcomes untouched');

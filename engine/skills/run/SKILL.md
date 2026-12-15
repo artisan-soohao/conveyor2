@@ -117,16 +117,17 @@ node "$E/skills/run/lib/journal.js" set outcome '{"status":"<status>","summary":
 
 | status | when |
 |---|---|
-| `pr_opened` | green: all goals proven, suite passes, PR opened ready for review; or suite green with review switched off / unable to run (journal `review_unavailable`): PR opened as a **draft** that says what is unproven (step 11, "Review not run") |
-| `needs_help` | stuck after code exists: a **draft** PR was opened saying what's unproven |
+| `pr_opened` | **a PR is open: done.** Green, or with open items (a goal unproven, a red suite, review not run): the PR, a draft by default, says what is still open (step 10) and a human reviews it |
+| `needs_help` | code exists but **no PR could be opened** (the push or the PR tool failed): the branch is kept |
 | `needs_detail` | the task states no goal at all: an empty body, a discussion with no requested outcome (no code written) |
 | `plan_rejected` | the planner abstained for a reason no decision can fix: a missing secret, code it cannot find (no code written) |
 | `env_failed` | the environment is broken before any code was written: services down, slot setup failed |
 | `waiting_plan_approval` | only a run started by hand in a project with `stages.plan.approval: gated`; never a scheduled run |
 | `blocked` | a tool or the environment stopped the run before code exists (never a judgment call) |
 
-Once code exists in the slot, the only endings are `pr_opened` and
-`needs_help` (step 10), so the work always reaches the remote.
+Once code exists in the slot, the only endings are `pr_opened` (a PR is open,
+whatever is still open in it) and `needs_help` (no PR could be opened), so the
+work always reaches the remote.
 
 The launcher reads this after you exit: it frees the slot when the work is
 safe on the remote (or there was none), sends the desktop notification, and
@@ -173,6 +174,15 @@ Don't redo what is already done:
 
 Plan approval resumes this way too (`plan_approved`): the approved plan is kept
 unless the ticket changed, so the run goes on to step 6 without stopping again.
+
+**Suite only** (`task.json` has `only: "suite"`, `resume_reason: suite_only`): a
+person asked to re-test the PR branch of a finished run, nothing more. Steps 0-2
+and 4 as above (the claim checks out the PR branch as it is on the remote), then
+`journal.js resume`: it prints `resume_at: SUITE` whatever changed since. Jump to
+step 9 and run it. **Change no code and no test**: no implementer, no test author,
+no review round (the journal's fix budget is spent, so a red suite goes to step 10).
+Then step 11 updates the existing PR (body, draft or not as step 11 says); never
+open a second PR.
 
 ## 0-3. Open: launch check, preflight, task, rule-based classify
 
@@ -412,12 +422,14 @@ Started when the prompt names this section. REVIEW and SUITE are done;
    `cd` there.
 2. `green`: step 11; with `review_unavailable` set, step 11 as "Review not run"
    (a draft, outcome `pr_opened`). `needs_help`: step 10 (its reason and `suite_tail`,
-   redacted, lead the body), then step 11 as a draft.
+   redacted, go in the body's Open items), then step 11 as a draft; the outcome is
+   still `pr_opened` once the PR is open.
 3. In the PR body, `review-rN.json` is pipeline.json's `review`; the notes for the
    reviewer are `notes.json` plus pipeline.json's `notes_for_reviewer`; the scope
    concerns are `scope-concerns.json`.
 4. Record the outcome as usual. Never go back to an earlier stage: if something
-   is wrong, record `needs_help` with what and why.
+   is wrong, put it in the PR's Open items and record `pr_opened`; only without a PR,
+   `needs_help` with what and why.
 
 ## 8. Review ⇄ fix (budget: `stages.review.max_fix_loops`, shared with step 9)
 
@@ -478,21 +490,26 @@ your own memory of the rounds.
 
 Never run `engine.js waive`: waiving is a human decision.
 
-## 9. Run the branch's tests
+## 9. Run the suite
 
-Run only the test files this branch changed. Get the narrowed command:
+The suite step runs **the task's own tests**, not the whole suite (`stages.test.scope`,
+default `related`; CI runs the whole suite on the PR). Which tests is decided by
+rule, never by you: get the command first.
 
 ```bash
-node "$E/skills/run/lib/changed-tests.js" --repo "$SLOT" --base <remote>/<scm.base> \
-  --command "<stages.test.command>" --cwd "<stages.test.cwd or .>"
+node "$E/skills/run/lib/suite-cmd.js" --repo "$SLOT" --base "$(git -C "$SLOT" merge-base HEAD <remote>/<scm.base>)"
 ```
 
-It prints `{ "files": [...], "command": ... }`. `command` null (no test file in the diff):
-nothing to run; skip to the `green` checks below as if the run were green.
-Otherwise run that `command` (not the full `stages.test.command`) from `stages.test.cwd` **directly with the Bash tool**
+It prints `{ scope, files, command, cwd }`: the test files the branch adds or
+changes, plus those named in `goals.json`, and the command that runs just them.
+Exit 3 (no test file found): the task has no tests to show; step 10 with the reason
+"no test files for this task". Don't run the whole suite instead, and don't pick
+tests yourself.
+
+Run that `command` from `cwd` **directly with the Bash tool**, exactly as printed
 (not inside a script, so the record-test hook sees it), with its output going to
-a file and only its end shown: the output would otherwise sit in this
-session's context for the rest of the run.
+a file and only its end shown: test output would otherwise sit in this session's
+context for the rest of the run.
 
 ```bash
 <command> > "$CONVEYOR2_RUN_DIR/suite.out" 2>&1; echo "exit=$?"; tail -n 60 "$CONVEYOR2_RUN_DIR/suite.out"
@@ -517,36 +534,41 @@ a mismatch counts as red.
   fail on base), and the last review JSON has `verdict: "pass"` with every goal
   `proven`. Any of these unmet: step 10, naming which.
 
-All met: `journal.js checkpoint SUITE '{"result":"green"}'`; step 10 is skipped;
+All met: `journal.js checkpoint SUITE '{"result":"green","scope":"<scope>","files":<files>}'`; step 10 is skipped;
 go to step 11 as **green**.
 
 Review not run (the journal has `review_unavailable`): the review conditions above
 don't apply, the others do. Green suite and nothing uncovered:
-`journal.js checkpoint SUITE '{"result":"green"}'`, then step 11 as **Review not run**.
+`journal.js checkpoint SUITE '{"result":"green","scope":"<scope>","files":<files>}'`, then step 11 as **Review not run**.
 Red suite or uncovered criteria: as above (step 8's loop needs a review, so out of
 review: step 10).
 
-## 10. Stuck with code: draft PR "needs help"
+## 10. Stuck with code: a draft PR with open items
 
 First: `node "$E/skills/run/lib/journal.js" set stage NEEDS_HELP` (conveyor_status shows it).
 Coming from step 8 or 9, check the journal's `fix_loops_used` against `max_fix_loops`.
 With budget left, every finding in the last review must have been through a fix round
 (step 8, "Every finding gets a fix round"); if not, go back and spend the round.
 
-The work must not be lost. Do step 11 with `draft = true`, title prefixed
-`[needs help]`, and a body that leads with **what is unproven or failing**: the
-What was proven section from `pr-sections.js --review` (every item, status,
-evidence, and `least_confident`) and the failing test output (redacted, capped:
-the end of `suite.out`, not all of it). Outcome `needs_help` with the PR URL.
+The work must not be lost. Do step 11 with `draft = true`, the normal title
+and the normal body, plus an **Open items** section right after "what changed
+and why": what is unproven or failing and why (each unproven goal, any red test
+with the end of `suite.out`, redacted and capped, not all of it). The What was
+proven section is in the body as usual. Outcome `pr_opened` with the PR URL and
+`"open_items": "<one line>"`: an open PR is done, and a human reviews it.
 
 ## 11. Ship: squash, push, open the PR
 
-**Review not run** (journal `review_unavailable`, suite green): ship as a **draft**,
-title prefixed `[review not run]`, body leading with why review did not run (the
-journal's `review_unavailable`) and every goal as unproven, plus the What was
-proven section of the last `review-rN.json` if one exists (its findings too).
-The Jira comment says the same. The outcome is `pr_opened` (not `needs_help`): a
-human reviews the open PR. Never mark it ready.
+**Draft or ready.** Every PR opens as a **draft** (`scm.pr.draft`, default `true`).
+Only with `scm.pr.draft: false` *and* nothing open (every goal proven, suite green,
+review ran) is it opened ready for review. The title is always the normal
+`<KEY>: <summary>`, never a `[needs help]` or `[review not run]` prefix.
+
+**Review not run** (journal `review_unavailable`): the body's Open items section
+says why review did not run (the journal's `review_unavailable`) and lists every
+goal as unproven, plus the What was proven section of the last `review-rN.json`
+if one exists (its findings too). The Jira comment says the same. The outcome is
+`pr_opened`.
 
 1. Squash the rounds: `git reset --soft <review.start_sha>`, then one commit
    with a real message (`<KEY>: <summary>`), using `git.identity` if set, and
@@ -558,16 +580,17 @@ human reviews the open PR. Never mark it ready.
    (an earlier run may have opened it before stopping): if so, update that one
    instead of opening a second.
 3. Open the PR into `scm.pr.target`, naming the target explicitly:
-   - GitHub: `gh pr create --base <target> --head <branch> --title "..." --body-file <file>` (+ `--draft` when stuck)
+   - GitHub: `gh pr create --base <target> --head <branch> --title "..." --body-file <file>` (+ `--draft` unless opened ready, above)
    - GitLab: use the **GitLab MCP** only, never `glab`: the tool whose name ends in
      `create_merge_request`, with `target_branch` = the target, `source_branch` = the
-     branch, the title, the description from the body file, and `draft: true` when stuck
+     branch, the title, the description from the body file, and `draft: true` unless opened ready
      (or a `Draft: ` title prefix if the tool has no draft option). Match it by name
      suffix, as the `jira-adapter` does. If none is available in this session, record
      `needs_help` with "no GitLab MCP in this session" and the pushed branch name.
    Add `scm.pr.reviewers` if set. Write the body to a file in the run dir first.
 4. PR body (written to `$CONVEYOR2_RUN_DIR/pr-body.md`), in this order: what
-   changed and why (from the plan); then the **Impact** and **Decisions made**
+   changed and why (from the plan); the **Open items** section when anything is
+   still open (step 10, "Review not run"); then the **Impact** and **Decisions made**
    sections exactly as rendered by
    ```bash
    node "$E/skills/run/lib/pr-sections.js" --plan "$CONVEYOR2_RUN_DIR/plan.json" --decisions "$CONVEYOR2_RUN_DIR/decisions.json" --review "$CONVEYOR2_RUN_DIR/review-rN.json"
@@ -585,7 +608,7 @@ human reviews the open PR. Never mark it ready.
    `tracker.states.pr_open` if set (not when `tracker.json` has `"direct": true`: the launcher
    does it after the outcome is recorded).
 7. `journal.js checkpoint SHIP '{"pr_url":"<url>"}'`, then record the outcome
-   (`pr_opened`, or `needs_help` from step 10) with the PR URL. Exit. The launcher frees the slot and notifies.
+   `pr_opened` with the PR URL (and `open_items` from step 10, if any). Exit. The launcher frees the slot and notifies.
 
 If the push or the PR creation itself fails (no `gh` auth or GitLab MCP, network),
 record `needs_help` with the error and the branch name, and `pr_url: null`.
@@ -615,5 +638,5 @@ in markdown) on V2. Use whichever this session's Jira server offers.
   `if (!Schema::hasTable(...)) return` guards that turn a broken test database
   into a skip. A missing table, schema or connection in the slot is the
   environment, not the task: before code exists end `env_failed` naming the
-  missing tables; after, a draft PR (`needs_help`) whose first line says the
+  missing tables; after, a draft PR whose Open items say the
   slot DB lacks them (fix: the project's `workspace.slots.prepare`).

@@ -40,7 +40,7 @@
  *   node journal.js ticket <file>              fingerprint the task text (summary + description)
  *   node journal.js checkpoint <STAGE> [json]  a stage is done: record it with HEAD, ticket and config prints and
  *                                              move the run into the next stage (set stage is for jumps only)
- *   node journal.js resume                     continue task.json resume_of from its first stage left, or (reuse:
+ *   node journal.js resume                     continue task.json resume_of from its first stage left (task.json only: suite: from SUITE), or (reuse:
  *                                              "ticket") reuse the ticket's CLASSIFY and PLAN checkpoints
  *
  * The plan lives in $CONVEYOR2_RUN_DIR/plan.json and nowhere else: the journal's
@@ -324,12 +324,19 @@ switch (cmd) {
     // A new run keeps the ticket's plan only up to PLAN, and in a gated project only a plan someone approved.
     const gated = cfg.stages && cfg.stages.plan && cfg.stages.plan.approval === 'gated';
     const upTo = byTicket ? (gated && !(checkpoints.PLAN && checkpoints.PLAN.approved) ? 'CLASSIFY' : 'PLAN') : null;
-    const result = resume.evaluate({ checkpoints, current, sourceConfigHash: resume.configHash(src.config), dir: live.workspace && live.workspace.path,
-      planApproved, upTo });
+    const suiteOnly = task.only === 'suite';
+    const result = suiteOnly ? resume.suiteOnly({ checkpoints })
+      : resume.evaluate({ checkpoints, current, sourceConfigHash: resume.configHash(src.config), dir: live.workspace && live.workspace.path,
+        planApproved, upTo });
     const { journal, copied, plan } = resume.carryOver({ live, src, runDir, result, onlyKept: byTicket });
+    if (suiteOnly) {
+      // Test only: no fix rounds (the budget is spent), so a red suite goes to needs help and no code changes.
+      journal.suite_only = true;
+      journal.fix_loops_used = Math.max(journal.fix_loops_used || 0, (cfg.stages && cfg.stages.review && cfg.stages.review.max_fix_loops) ?? 2);
+    }
     if (planApproved && journal.checkpoints.PLAN) journal.checkpoints.PLAN = { ...journal.checkpoints.PLAN, approved: true };
     journal.resume = {
-      from: src.id, requested: task.resume_of || null, reason: task.resume_reason || null, resume_at: result.resume_at, step: resume.STEP[result.resume_at],
+      from: src.id, requested: task.resume_of || null, reason: task.resume_reason || null, only: suiteOnly ? 'suite' : undefined, resume_at: result.resume_at, step: resume.STEP[result.resume_at],
       kept: result.kept, redo: result.redo, copied, plan, legacy_source: legacy, at: new Date().toISOString(),
       ticket_compared: !!current.ticket_fp, pr_url: result.resume_at === 'DONE' ? (checkpoints.SHIP && checkpoints.SHIP.pr_url) || null : undefined,
     };

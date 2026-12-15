@@ -102,7 +102,7 @@ check(c.ok && c.stack && c.stack.ran && c.stack.stack === `self-${cfg.project.sl
 check(fs.readFileSync(path.join(c.path, 'engine.txt'), 'utf8').trim() === fwd(path.resolve(__dirname, '..')), '{engine} is filled in for prepare');
 slots.release(cfg, c.slot);
 const c2 = slots.claim(cfg, { task: 'T-2', branch: 'conveyor/t-2' });
-check(c2.stack && !c2.stack.ran, 'the next claim skips the stack when no base moved');
+check(c2.stack && c2.stack.ran, 'every claim pulls and migrates the stack, even when no base moved');
 slots.release(cfg, c2.slot);
 const badCfg = JSON.parse(JSON.stringify(cfg)); badCfg.workspace.slots.stack = 'nope';
 check(config.problems(badCfg).some(x => /workspace.slots.stack/.test(x)), 'a config naming a missing stack has a problem');
