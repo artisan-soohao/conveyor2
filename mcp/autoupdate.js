@@ -122,25 +122,29 @@ function spawnDetached(sha) {
 }
 
 /*
- * The npm global prefix this package is installed under, so an update replaces the copy that is
- * running instead of landing wherever the first npm on PATH puts globals (each npm, and each
- * process's PATH, can have a different prefix). Pure. Null when not run from an installed
- * package (a dev checkout): then plain -g is used.
- * Windows: <prefix>/node_modules/@artisan/conveyor2-mcp; elsewhere <prefix>/lib/node_modules/...
+ * Pure: the npm global prefix this copy of the package was installed under, so an
+ * update replaces the copy Claude actually loads. Without it, `npm install -g`
+ * uses whatever prefix the current npm has (e.g. a Node version manager's), and
+ * the update lands in a folder Claude never reads. Null when this copy is not a
+ * global install (a git checkout, npm link): then npm's own prefix is used.
+ *   Windows: <prefix>\node_modules\@artisan\conveyor2-mcp
+ *   POSIX:   <prefix>/lib/node_modules/@artisan/conveyor2-mcp
  */
-function ownPrefix(dir = __dirname, platform = process.platform) {
+function installPrefix(pkgDir, platform = process.platform) {
   const p = platform === 'win32' ? path.win32 : path.posix;
-  const scope = p.dirname(p.dirname(dir));            // .../node_modules/@artisan
-  const nm = p.basename(scope).startsWith('@') ? p.dirname(scope) : scope;
-  if (p.basename(nm) !== 'node_modules') return null;
-  const prefix = p.dirname(nm);
-  return platform !== 'win32' && p.basename(prefix) === 'lib' ? p.dirname(prefix) : prefix;
+  const scope = p.dirname(pkgDir);
+  const nm = p.dirname(scope);
+  if (p.basename(scope) !== '@artisan' || p.basename(nm) !== 'node_modules') return null;
+  const parent = p.dirname(nm);
+  if (platform === 'win32') return parent;
+  return p.basename(parent) === 'lib' ? p.dirname(parent) : null;
 }
 
 function install(sha, url) {
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const prefix = ownPrefix();
-  const r = spawnSync(npm, ['install', '-g', ...(prefix ? ['--prefix', process.platform === 'win32' ? `"${prefix}"` : prefix] : []), `git+${url.replace(/^git\+/, '')}#${sha}`], { encoding: 'utf8', windowsHide: true, shell: process.platform === 'win32', timeout: 5 * 60 * 1000 });
+  const prefix = installPrefix(path.resolve(__dirname, '..'));
+  const args = ['install', '-g', ...(prefix ? ['--prefix', prefix] : []), `git+${url.replace(/^git\+/, '')}#${sha}`];
+  const r = spawnSync(npm, args.map(a => process.platform === 'win32' && /\s/.test(a) ? `"${a}"` : a), { encoding: 'utf8', windowsHide: true, shell: process.platform === 'win32', timeout: 5 * 60 * 1000 });
   if (r.status === 0) {
     // The new package's panel: setup.js is read from disk only now, so this is the new copy.
     try { require('./setup').setupPanel({}); } catch { }
@@ -152,7 +156,7 @@ function install(sha, url) {
   }
 }
 
-module.exports = { ownPrefix, check, decide, status, remoteSha, onServerStart, startInstall, read, LOCK_MS };
+module.exports = { check, decide, status, installPrefix, remoteSha, onServerStart, startInstall, read, LOCK_MS };
 
 if (require.main === module) {
   const cmd = process.argv[2];
