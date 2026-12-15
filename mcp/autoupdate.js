@@ -121,9 +121,26 @@ function spawnDetached(sha) {
   child.unref();
 }
 
+/*
+ * The npm global prefix this package is installed under, so an update replaces the copy that is
+ * running instead of landing wherever the first npm on PATH puts globals (each npm, and each
+ * process's PATH, can have a different prefix). Pure. Null when not run from an installed
+ * package (a dev checkout): then plain -g is used.
+ * Windows: <prefix>/node_modules/@artisan/conveyor2-mcp; elsewhere <prefix>/lib/node_modules/...
+ */
+function ownPrefix(dir = __dirname, platform = process.platform) {
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  const scope = p.dirname(p.dirname(dir));            // .../node_modules/@artisan
+  const nm = p.basename(scope).startsWith('@') ? p.dirname(scope) : scope;
+  if (p.basename(nm) !== 'node_modules') return null;
+  const prefix = p.dirname(nm);
+  return platform !== 'win32' && p.basename(prefix) === 'lib' ? p.dirname(prefix) : prefix;
+}
+
 function install(sha, url) {
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const r = spawnSync(npm, ['install', '-g', `git+${url.replace(/^git\+/, '')}#${sha}`], { encoding: 'utf8', windowsHide: true, shell: process.platform === 'win32', timeout: 5 * 60 * 1000 });
+  const prefix = ownPrefix();
+  const r = spawnSync(npm, ['install', '-g', ...(prefix ? ['--prefix', process.platform === 'win32' ? `"${prefix}"` : prefix] : []), `git+${url.replace(/^git\+/, '')}#${sha}`], { encoding: 'utf8', windowsHide: true, shell: process.platform === 'win32', timeout: 5 * 60 * 1000 });
   if (r.status === 0) {
     // The new package's panel: setup.js is read from disk only now, so this is the new copy.
     try { require('./setup').setupPanel({}); } catch { }
@@ -135,7 +152,7 @@ function install(sha, url) {
   }
 }
 
-module.exports = { check, decide, status, remoteSha, onServerStart, startInstall, read, LOCK_MS };
+module.exports = { ownPrefix, check, decide, status, remoteSha, onServerStart, startInstall, read, LOCK_MS };
 
 if (require.main === module) {
   const cmd = process.argv[2];
