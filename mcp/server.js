@@ -39,7 +39,7 @@ function resolveRepo(arg) {
 const TOOLS = [
   {
     name: 'conveyor_start',
-    description: 'Start working on a task in the background, all the way to an open pull request: plan, implement, tests, proof-checked review, push, PR. ' +
+    description: 'Start working on a task in the background, all the way to an open pull request: plan, implement, tests, code review, push, PR. ' +
       'Use when the user names a task to work on ("work on KB-123", "start task: add CSV export to orders"). Returns at once with a run id; ' +
       'the user gets a desktop notification (and a Jira comment) when the PR is open or the run needs help. ' +
       'ONE task per call: if the user names several tickets, call this once per ticket (in parallel), never several tickets in one call. ' +

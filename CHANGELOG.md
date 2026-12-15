@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased: review is code review only
+
+- **No more proofs in review.** The review engine no longer runs a verifier, the harness's targeted tests, the
+  base check or the proof auditor. Every round is one code review of the full branch diff: the reviewer judges
+  each goal and earlier finding from the code (`resolved`: proven / unproven, with a reason) and reports new
+  defects. Goals no longer carry a `proof`. Undelivered goals go to the implementer; findings on a test path
+  go to the test author. `--test-cmd`, `--test-cwd`, `--test-filter`, `--full-review`, `CONVEYOR_VERIFY_MODEL`,
+  `CONVEYOR_AUDIT_MODEL`, `CONVEYOR_REVIEW_TEST_FILTER` and `CONVEYOR_REVIEW_BASE_CHECK` are gone;
+  `agents.models.verifier` / `auditor` are still accepted in config but ignored.
+
 ## Unreleased: an open PR is done; draft PRs by default
 
 - **A run that opened a PR ends `pr_opened` (done)**, whatever is still open in it: an unproven goal, a red

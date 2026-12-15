@@ -2,7 +2,7 @@
 
 Conveyor 2 is an MCP server for Claude Code and Claude Desktop. It takes a Jira ticket (or a
 task described in plain text) all the way to an open merge request. It plans, implements,
-writes tests and gets a proof-checked review, all in a background run in its own worktree.
+writes tests and gets a code review, all in a background run in its own worktree.
 Start runs yourself, or let its scheduler pick up labelled tickets. You review and merge;
 Conveyor never merges.
 

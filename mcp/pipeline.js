@@ -32,17 +32,12 @@ const suiteCmd = require('../engine/skills/run/lib/suite-cmd');
 const IS_TEST_PATH = /(^|[\\/])(tests?|spec|__tests__|integration_test)[\\/]|[._-](test|spec)\.[a-z]+$|Test\.php$/i;
 
 /*
- * Which agent owns a blocker (the rule of SKILL.md step 8):
- * - a finding on a test path, or a goal whose test is missing / never ran / doesn't assert
- *   the scenario / passes on base → test author
- * - a finding on a source path, or a goal whose test ran and failed → implementer
- * - "auditor rejected the proof": the gap is in the test → test author
+ * Which agent owns a blocker (the rule of SKILL.md step 8): the review judges code only, so
+ * a finding on a test path goes to the test author; every other finding, and every goal the
+ * code does not deliver yet, goes to the implementer.
  */
 function owner(b) {
-  if (b.kind !== 'goal') return b.file && IS_TEST_PATH.test(b.file) ? 'test_author' : 'implementer';
-  const ev = String(b.evidence || '');
-  if (/ran .*: failed\.|was run but did not pass/.test(ev)) return 'implementer';
-  return 'test_author';
+  return b.kind !== 'goal' && b.file && IS_TEST_PATH.test(b.file) ? 'test_author' : 'implementer';
 }
 function route(blockers) {
   const out = { implementer: [], test_author: [] };
@@ -74,12 +69,12 @@ function fixPrompt(ctx, role, items, extra) {
   const lines = [
     `Conveyor run for ${ctx.key}. Workspace (your cwd): ${ctx.slot}. Task: ${path.join(ctx.runDir, 'ticket.txt')}. Plan: ${path.join(ctx.runDir, 'plan.json')}.`,
     `You are the ${role === 'implementer' ? 'implementer' : 'test author'} in a fix round. Fix ONLY the items below; nothing else.`,
-    'Each item says what proof it needs and what the last check found. Do not commit; the run commits.',
+    'Each item says what is wrong and what the reviewer found. Do not commit; the run commits.',
     '',
   ];
   for (const b of items) lines.push('```json', JSON.stringify({ id: b.id, kind: b.kind, severity: b.severity, file: b.file, line: b.line,
-    claim: b.claim, failure_scenario: b.failure_scenario, fix: b.fix, proof: b.proof, status: b.status,
-    test_ref: b.test_ref, evidence: String(b.evidence || '').slice(0, 1500) }, null, 2), '```');
+    claim: b.claim, failure_scenario: b.failure_scenario, fix: b.fix, status: b.status,
+    evidence: String(b.evidence || '').slice(0, 1500) }, null, 2), '```');
   if (extra) lines.push('', extra);
   lines.push('', 'When done, report the JSON of your Reporting section.');
   return lines.join('\n');
@@ -210,8 +205,7 @@ async function reviewAndSuite(ctx) {
         if (!mb.ok) return writeOutcome(ctx, { status: 'needs_help', reason: `no merge-base with ${baseRef}: ${mb.err}` });
         const jsonFile = path.join(ctx.runDir, `review-r${n}.json`);
         const r = await nodeAsync(ctx, engine, ['run', '--repo', ctx.slot, '--base', mb.out, '--head', 'HEAD',
-          '--key', ctx.branch, '--ticket', ctx.key, '--require-goals', '--test-cmd', test.command || '',
-          '--test-cwd', test.cwd || '.', ...(test.filter ? ['--test-filter', test.filter] : []),
+          '--key', ctx.branch, '--ticket', ctx.key, '--require-goals',
           '--skill', (cfg.stages.review && cfg.stages.review.skill) || '', '--json', jsonFile]);
         if (ctx.stopped()) return writeOutcome(ctx, { status: 'stopped' });
         lastReview = readJson(jsonFile, null); lastFile = path.basename(jsonFile);
@@ -220,8 +214,8 @@ async function reviewAndSuite(ctx) {
           journal(ctx, 'checkpoint', 'REVIEW', JSON.stringify({ verdict: 'pass', review: path.basename(jsonFile), by: 'pipeline' }));
           stage = 'SUITE'; continue;
         }
-        if (r.code !== 1 || !lastReview || (lastReview.env_problems || []).length) {
-          stage = reviewUnavailable(`review could not run: ${((lastReview && lastReview.env_problems || []).join('; ') || r.err || `exit ${r.code}`).trim().slice(-400)}`);
+        if (r.code !== 1 || !lastReview) {
+          stage = reviewUnavailable(`review could not run: ${(r.err || `exit ${r.code}`).trim().slice(-400)}`);
           continue;
         }
         if (unavailable) { unavailable = null; journal(ctx, 'set', 'review_unavailable', 'null'); }

@@ -48,15 +48,10 @@ const slotsRoot = cfg.workspace && cfg.workspace.slots && cfg.workspace.slots.ro
 const addDirs = [runDir, slotsRoot].filter(Boolean);
 for (const d of addDirs) fs.mkdirSync(d, { recursive: true });
 
-// The review engine runs its own claude -p calls: agents.models.reviewer is its model (and the verifier's).
-// verifier and auditor have their own (smaller) models; stages.test.filter lets the engine run named tests itself.
+// The review engine runs its own claude -p call: agents.models.reviewer is its model.
 function reviewModels(c) {
   const m = (c.agents && c.agents.models) || {};
-  const f = c.stages && c.stages.test && c.stages.test.filter;
-  return Object.fromEntries(Object.entries({
-    CONVEYOR_REVIEW_MODEL: m.reviewer, CONVEYOR_VERIFY_MODEL: m.verifier || m.reviewer,
-    CONVEYOR_AUDIT_MODEL: m.auditor || m.verifier || m.reviewer, CONVEYOR_REVIEW_TEST_FILTER: f,
-  }).filter(([, v]) => v));
+  return m.reviewer ? { CONVEYOR_REVIEW_MODEL: m.reviewer } : {};
 }
 
 // Only the MCP servers and plugins the run needs, and no auto-memory (lean.js).
