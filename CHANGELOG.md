@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased: review is code review only
+
+- **No more proofs in review.** The review engine no longer runs a verifier, the harness's targeted tests, the
+  base check or the proof auditor. Every round is one code review of the full branch diff: the reviewer judges
+  each goal and earlier finding from the code (`resolved`: proven / unproven, with a reason) and reports new
+  defects. Goals no longer carry a `proof`. Undelivered goals go to the implementer; findings on a test path
+  go to the test author. `--test-cmd`, `--test-cwd`, `--test-filter`, `--full-review`, `CONVEYOR_VERIFY_MODEL`,
+  `CONVEYOR_AUDIT_MODEL`, `CONVEYOR_REVIEW_TEST_FILTER` and `CONVEYOR_REVIEW_BASE_CHECK` are gone;
+  `agents.models.verifier` / `auditor` are still accepted in config but ignored.
+- **SUITE runs only the branch's tests.** The test command gets the test files the diff added, modified or
+  renamed (`engine/skills/run/lib/changed-tests.js`), not the whole suite. A diff with no test file skips the
+  run (`suite_skipped`); uncovered criteria still end `needs_help`.
+
 ## Unreleased: review switch, an open PR means done
 
 - **Review switch, read live.** The pane has a `Review: on/off` button. It writes `~/.conveyor2/settings.json`

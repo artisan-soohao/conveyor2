@@ -132,7 +132,7 @@ if (mode === 'limit') {
 if (process.env.CONVEYOR2_PIPELINE === '1') {
   // Goals for the review engine, then hand over at GOALS as the skill says (journal.js exits 5).
   const goals = path.join(runDir, 'goals.json');
-  fs.writeFileSync(goals, JSON.stringify({ goals: [{ id: 'G1', claim: 'the file exists', proof: { type: 'test', detail: 'test_x' } }] }));
+  fs.writeFileSync(goals, JSON.stringify({ goals: [{ id: 'G1', claim: 'the file exists' }] }));
   execFileSync(process.execPath, [path.join(ENGINE, 'review', 'engine.js'), 'goals', '--repo', claim.path, '--ticket', task.key, '--file', goals], { stdio: 'ignore' });
   for (const st of ['IMPLEMENT', 'TESTS']) if (!done(st)) J('checkpoint', st, st === 'TESTS' ? '{"uncovered":[]}' : undefined);
   let code = 0;

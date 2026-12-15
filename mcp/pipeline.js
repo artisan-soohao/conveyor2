@@ -27,21 +27,17 @@ const { spawn, spawnSync } = require('child_process');
 const { readJson, writeJson, hiddenConsole, treeOpts } = require('../engine/lib/common');
 const claudeLib = require('../engine/lib/claude');
 const settings = require('../engine/lib/settings');
+const { changedTests } = require('../engine/skills/run/lib/changed-tests');
 
 const IS_TEST_PATH = /(^|[\\/])(tests?|spec|__tests__|integration_test)[\\/]|[._-](test|spec)\.[a-z]+$|Test\.php$/i;
 
 /*
- * Which agent owns a blocker (the rule of SKILL.md step 8):
- * - a finding on a test path, or a goal whose test is missing / never ran / doesn't assert
- *   the scenario / passes on base → test author
- * - a finding on a source path, or a goal whose test ran and failed → implementer
- * - "auditor rejected the proof": the gap is in the test → test author
+ * Which agent owns a blocker (the rule of SKILL.md step 8): the review judges code only, so
+ * a finding on a test path goes to the test author; every other finding, and every goal the
+ * code does not deliver yet, goes to the implementer.
  */
 function owner(b) {
-  if (b.kind !== 'goal') return b.file && IS_TEST_PATH.test(b.file) ? 'test_author' : 'implementer';
-  const ev = String(b.evidence || '');
-  if (/ran .*: failed\.|was run but did not pass/.test(ev)) return 'implementer';
-  return 'test_author';
+  return b.kind !== 'goal' && b.file && IS_TEST_PATH.test(b.file) ? 'test_author' : 'implementer';
 }
 function route(blockers) {
   const out = { implementer: [], test_author: [] };
@@ -73,12 +69,12 @@ function fixPrompt(ctx, role, items, extra) {
   const lines = [
     `Conveyor run for ${ctx.key}. Workspace (your cwd): ${ctx.slot}. Task: ${path.join(ctx.runDir, 'ticket.txt')}. Plan: ${path.join(ctx.runDir, 'plan.json')}.`,
     `You are the ${role === 'implementer' ? 'implementer' : 'test author'} in a fix round. Fix ONLY the items below; nothing else.`,
-    'Each item says what proof it needs and what the last check found. Do not commit; the run commits.',
+    'Each item says what is wrong and what the reviewer found. Do not commit; the run commits.',
     '',
   ];
   for (const b of items) lines.push('```json', JSON.stringify({ id: b.id, kind: b.kind, severity: b.severity, file: b.file, line: b.line,
-    claim: b.claim, failure_scenario: b.failure_scenario, fix: b.fix, proof: b.proof, status: b.status,
-    test_ref: b.test_ref, evidence: String(b.evidence || '').slice(0, 1500) }, null, 2), '```');
+    claim: b.claim, failure_scenario: b.failure_scenario, fix: b.fix, status: b.status,
+    evidence: String(b.evidence || '').slice(0, 1500) }, null, 2), '```');
   if (extra) lines.push('', extra);
   lines.push('', 'When done, report the JSON of your Reporting section.');
   return lines.join('\n');
@@ -206,8 +202,7 @@ async function reviewAndSuite(ctx) {
         if (!mb.ok) return writeOutcome(ctx, { status: 'needs_help', reason: `no merge-base with ${baseRef}: ${mb.err}` });
         const jsonFile = path.join(ctx.runDir, `review-r${n}.json`);
         const r = await nodeAsync(ctx, engine, ['run', '--repo', ctx.slot, '--base', mb.out, '--head', 'HEAD',
-          '--key', ctx.branch, '--ticket', ctx.key, '--require-goals', '--test-cmd', test.command || '',
-          '--test-cwd', test.cwd || '.', ...(test.filter ? ['--test-filter', test.filter] : []),
+          '--key', ctx.branch, '--ticket', ctx.key, '--require-goals',
           '--skill', (cfg.stages.review && cfg.stages.review.skill) || '', '--json', jsonFile]);
         if (ctx.stopped()) return writeOutcome(ctx, { status: 'stopped' });
         lastReview = readJson(jsonFile, null); lastFile = path.basename(jsonFile);
@@ -216,8 +211,8 @@ async function reviewAndSuite(ctx) {
           journal(ctx, 'checkpoint', 'REVIEW', JSON.stringify({ verdict: 'pass', review: path.basename(jsonFile), by: 'pipeline' }));
           stage = 'SUITE'; continue;
         }
-        if (r.code !== 1 || !lastReview || (lastReview.env_problems || []).length) {
-          stage = reviewUnavailable(`review could not run: ${((lastReview && lastReview.env_problems || []).join('; ') || r.err || `exit ${r.code}`).trim().slice(-400)}`);
+        if (r.code !== 1 || !lastReview) {
+          stage = reviewUnavailable(`review could not run: ${(r.err || `exit ${r.code}`).trim().slice(-400)}`);
           continue;
         }
         if (unavailable) { unavailable = null; journal(ctx, 'set', 'review_unavailable', 'null'); }
@@ -232,10 +227,18 @@ async function reviewAndSuite(ctx) {
         continue;
       }
 
-      // SUITE: run it here, so green is observed by code.
+      // SUITE: run it here, so green is observed by code. Only the test files the diff changed.
       journal(ctx, 'set', 'stage', 'SUITE');
+      const narrowed = changedTests({ repo: ctx.slot, base: baseRef, command: test.command, cwd: test.cwd || '.' });
+      if (!narrowed.command) {
+        const j0s = readJson(path.join(ctx.runDir, 'journal.json'), {});
+        const unc = (j0s.checkpoints && j0s.checkpoints.TESTS && j0s.checkpoints.TESTS.uncovered) || [];
+        if (unc.length) return writeOutcome(ctx, { status: 'needs_help', reason: `no test file in the diff, and the test author left criteria uncovered: ${JSON.stringify(unc).slice(0, 300)}` });
+        journal(ctx, 'checkpoint', 'SUITE', JSON.stringify({ result: 'green', by: 'pipeline', skipped: 'no test file in the diff' }));
+        return writeOutcome(ctx, { status: 'green', review: lastFile, suite_skipped: 'no test file in the diff', ...(unavailable ? { review_unavailable: unavailable } : {}) });
+      }
       const outFile = path.join(ctx.runDir, 'suite.out');
-      const s = await shellAsync(ctx, test.command, path.resolve(ctx.slot, test.cwd || '.'), outFile);
+      const s = await shellAsync(ctx, narrowed.command, path.resolve(ctx.slot, test.cwd || '.'), outFile);
       if (ctx.stopped()) return writeOutcome(ctx, { status: 'stopped' });
       const output = fs.existsSync(outFile) ? fs.readFileSync(outFile, 'utf8') : '';
       const cr = spawnSync(process.execPath, [path.join(ctx.engineDir, 'skills', 'run', 'lib', 'classify-red.js'),
@@ -246,7 +249,7 @@ async function reviewAndSuite(ctx) {
       if (verdict === 'assertion') {
         if (!spend()) return writeOutcome(ctx, { status: 'needs_help', reason: `suite red and fix budget (${maxLoops}) spent`, suite_tail: suiteTail });
         const bad = take('implementer', await callAgent(ctx, 'implementer', fixPrompt(ctx, 'implementer', [],
-          `The full test suite (${test.command}) is red after the review passed. Make it green without weakening a test. Its output ends:\n\`\`\`\n${suiteTail}\n\`\`\``)));
+          `The branch's tests (${narrowed.command}) are red after the review passed. Make it green without weakening a test. Its output ends:\n\`\`\`\n${suiteTail}\n\`\`\``)));
         if (bad) return writeOutcome(ctx, { ...bad, suite_tail: suiteTail });
         stage = 'REVIEW'; continue;
       }

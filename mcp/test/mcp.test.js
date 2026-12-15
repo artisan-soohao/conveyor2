@@ -215,8 +215,7 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     const before = fs.readFileSync(cfgPath, 'utf8');
     fs.writeFileSync(cfgPath, before.replace(/command: npm test/, 'command: "node -e 0"') + '\nrunner:\n  pipeline: true\n');
     const scriptP = path.join(tmp, 'pipe-review.json');
-    fs.writeFileSync(scriptP, JSON.stringify({ verifier: { bash: [{ command: 'node --test --test-name-pattern=test_x', output: '# pass 1\n# fail 0' }],
-      out: { items: [{ id: 'G1', status: 'proven', evidence: 'ran', test_ref: 'test_x' }] } }, auditor: { out: { audits: [{ id: 'G1', verdict: 'accept', reason: 'ok' }] } } }));
+    fs.writeFileSync(scriptP, JSON.stringify({ reviewer: { out: { findings: [], least_confident: [], resolved: [{ id: 'G1', status: 'proven', reason: 'ok' }] } } }));
     const saved = { ...process.env };
     Object.assign(process.env, env, { CONVEYOR_REVIEW_CLAUDE: path.join(__dirname, '..', '..', 'engine', 'review', 'test', 'fake-claude.js'), FAKE_CLAUDE_SCRIPT: scriptP });
     const runsm = require('../runs');

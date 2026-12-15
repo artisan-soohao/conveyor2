@@ -21,7 +21,7 @@ engine/              the bundled Claude Code plugin (conveyor2)
                      journal.js open.js classify.js batches.js preflight.js pr-sections.js ...
   agents/            classify, planner, plan-reviewer, implementer, test-author, reviewer
   hooks/             guardrails (hooks.json, lib/guard.js)
-  review/            the proof-checked review engine (engine.js)
+  review/            the code review engine (engine.js)
   lib/               config.js resume.js slots.js stop.js yaml.js common.js
   schema/            config.schema.json
 panel/               conveyor-panel plugin (read-only runs and slots panes)
@@ -63,8 +63,7 @@ The launcher runs three phases instead of one session:
 1. **Run session** up to GOALS. `journal.js checkpoint GOALS` (or `set stage REVIEW|SUITE`) exits 5 with
    `handoff: true` when `CONVEYOR2_PIPELINE=1`; the skill ends the session.
 2. **`mcp/pipeline.js`** (no model in the loop): commit the round, `review/engine.js run`, `route()` the
-   blockers (source finding / failing goal test → implementer; test finding / missing, unrun, rejected or
-   base-green proof → test author), one `claude -p --json-schema` per agent with the engine plugin (hooks) and
+   blockers (finding on a test path → test author; any other finding or undelivered goal → implementer), one `claude -p --json-schema` per agent with the engine plugin (hooks) and
    `CONVEYOR2_RUN_DIR`, then SUITE run directly and `classify-red.js`. Writes `pipeline.json`.
 3. **SHIP session** (skill section "Pipeline: SHIP session"): step 11, or 10 then 11 for `needs_help`.
 
@@ -72,9 +71,9 @@ Every child (session, engine, agent, suite) is the launcher's `current`, so the 
 timeout still end it. A usage limit met by a fix agent ends the run as `interrupted` / `usage_limit` like a
 session's. A resumed run at REVIEW or SUITE hands over the same way.
 
-Review engine, round order: targeted tests (harness, `stages.test.filter`) → verifier (only what the harness
-could not run) → base check (harness) → auditor (cached by claim + test files) → code review. A red targeted
-test skips everything after it; the round's code review is owed until one runs (`ledger.code_reviewed`).
+Review engine: every round is one code review of the full branch diff. The reviewer judges each open goal
+and earlier finding from the code (proven / unproven, with a reason) and reports new defects. No tests are
+run and no proofs are checked; SUITE then runs only the test files the diff changed (`changed-tests.js`).
 
 ## Classify (deterministic first)
 

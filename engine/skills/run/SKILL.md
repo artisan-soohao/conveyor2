@@ -1,6 +1,6 @@
 ---
 name: run
-description: Conveyor 2's background run. Takes one task (a Jira key or plain text) from the run dir, claims a slot, and works it through plan, implement, tests and the proof-checked review loop to an open pull request. Only for sessions the Conveyor MCP server launched (CONVEYOR2_RUN_DIR set); use when the prompt says "Run the Conveyor 2 task in the run dir".
+description: Conveyor 2's background run. Takes one task (a Jira key or plain text) from the run dir, claims a slot, and works it through plan, implement, tests and the code review loop to an open pull request. Only for sessions the Conveyor MCP server launched (CONVEYOR2_RUN_DIR set); use when the prompt says "Run the Conveyor 2 task in the run dir".
 ---
 
 # Conveyor 2 run
@@ -375,8 +375,7 @@ Turn the task into a goal ledger: one goal per acceptance criterion
 
 ```json
 { "source": "<KEY> AC + plan", "goals": [
-  { "id": "G1", "claim": "AC1 in the task's words",
-    "proof": { "type": "test", "detail": "which test must pass and what it must assert" } } ] }
+  { "id": "G1", "claim": "AC1 in the task's words" } ] }
 ```
 
 Write it to `$CONVEYOR2_RUN_DIR/goals.json`, then:
@@ -386,8 +385,7 @@ node "$E/review/engine.js" goals --repo "$SLOT" --ticket <KEY> --file "$CONVEYOR
 node "$E/skills/run/lib/journal.js" set review.start_sha "$(git -C "$SLOT" rev-parse <remote>/<scm.base>)"
 ```
 
-`proof.type: "test"` for every behavioural goal; `code` only for what no test
-can observe. Then `journal.js checkpoint GOALS`.
+The reviewer judges each goal from the code diff (no proofs). Then `journal.js checkpoint GOALS`.
 
 ## Pipeline runs (`CONVEYOR2_PIPELINE=1`, from `runner.pipeline: true`)
 
@@ -440,7 +438,6 @@ Each round:
    node "$E/review/engine.js" run --repo "$SLOT" \
      --base "$(git -C "$SLOT" merge-base HEAD <remote>/<scm.base>)" --head HEAD \
      --key "<branch>" --ticket <KEY> --require-goals \
-     --test-cmd "<stages.test.command>" --test-cwd "<stages.test.cwd or .>" \
      --skill "<stages.review.skill or empty>" \
      --json "$CONVEYOR2_RUN_DIR/review-rN.json"
    ```
@@ -449,23 +446,16 @@ Each round:
    not run. Don't spend budget on a broken environment and don't stop: record
    `journal.js set review_unavailable "review could not run: <the engine's error>"`
    and `journal.js checkpoint REVIEW '{"verdict":"unavailable","reason":"..."}'`, then
-   step 9. The same for exit 1 with non-empty `env_problems` (e.g. `php.bat: command
-   not found`). Only the engine's `env_problems` makes this call.
-   If a later round's review does run, `journal.js set review_unavailable null`. Goals that are
-   `unproven` because their tests skipped in the verifier (an env flag, a missing
-   table or service) are not an environment verdict: they go through step 5.
+   step 9. If a later round's review does run, `journal.js set review_unavailable null`.
 5. Exit 1 (blocked): the engine prints the report path, then one short line per
-   blocker (`<ID> <kind> <status> <file:line> — <claim> | needs <proof> | evidence: ...`).
+   blocker (`<ID> <kind> <status> <file:line> — <claim> | fix: ... | evidence: ...`).
    Work from those lines. For one item in full: `node "$E/review/engine.js" show --json
    "$CONVEYOR2_RUN_DIR/review-rN.json" --id <ID>`. Never `cat` the report or the review
    JSON whole: it stays in this session's context for every later turn.
-   For each blocker, hand it **with its `proof` requirement and the verifier's
-   `evidence`** to the agent that owns it:
-   - a finding on a source path, or a goal whose test ran and failed → `conveyor-implementer`
-   - a finding on a test path, or a goal whose test is missing, never ran, or
-     doesn't assert the scenario → `conveyor-test-author`
-   - "auditor rejected the proof" → `conveyor-test-author` if the gap is in the
-     test, else `conveyor-implementer`.
+   For each blocker, hand it **with its `fix` and the reviewer's `evidence`** to
+   the agent that owns it:
+   - a finding on a test path → `conveyor-test-author`
+   - any other finding, or a goal the code does not deliver yet → `conveyor-implementer`
    One unit of budget per round, spent as below before any agent is invoked.
    Out of budget: step 10.
 
@@ -473,10 +463,7 @@ Each round:
    goals and an open finding (any severity) is still a fix round. Hand the finding
    to its owner first, whatever you conclude about the goals. While budget remains,
    don't go to step 10 with a listed finding that no agent has worked on.
-   Re-running the review on an unchanged HEAD, or with env vars the verifier won't
-   have, is not a round. A goal whose test only skips in the verifier goes to
-   `conveyor-test-author` to make the test run as-is. Never gate a test behind an
-   env flag.
+   Re-running the review on an unchanged HEAD is not a round.
 
 **Spending budget** (here and in step 9). The journal holds the count, so a
 resumed run carries it over and nobody has to keep it in their head:
@@ -491,15 +478,24 @@ your own memory of the rounds.
 
 Never run `engine.js waive`: waiving is a human decision.
 
-## 9. Run the suite
+## 9. Run the branch's tests
 
-Run `stages.test.command` from `stages.test.cwd` **directly with the Bash tool**
+Run only the test files this branch changed. Get the narrowed command:
+
+```bash
+node "$E/skills/run/lib/changed-tests.js" --repo "$SLOT" --base <remote>/<scm.base> \
+  --command "<stages.test.command>" --cwd "<stages.test.cwd or .>"
+```
+
+It prints `{ "files": [...], "command": ... }`. `command` null (no test file in the diff):
+nothing to run; skip to the `green` checks below as if the run were green.
+Otherwise run that `command` (not the full `stages.test.command`) from `stages.test.cwd` **directly with the Bash tool**
 (not inside a script, so the record-test hook sees it), with its output going to
-a file and only its end shown: a full suite's output would otherwise sit in this
+a file and only its end shown: the output would otherwise sit in this
 session's context for the rest of the run.
 
 ```bash
-<stages.test.command> > "$CONVEYOR2_RUN_DIR/suite.out" 2>&1; echo "exit=$?"; tail -n 60 "$CONVEYOR2_RUN_DIR/suite.out"
+<command> > "$CONVEYOR2_RUN_DIR/suite.out" 2>&1; echo "exit=$?"; tail -n 60 "$CONVEYOR2_RUN_DIR/suite.out"
 ```
 
 Then, with that exit code:

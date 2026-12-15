@@ -30,14 +30,11 @@ console.log('route');
 const r = pipeline.route([
   { id: 'F1', kind: 'finding', file: 'app/Foo.php' },
   { id: 'F2', kind: 'finding', file: 'tests/Feature/FooTest.php' },
-  { id: 'G1', kind: 'goal', evidence: 'harness: ran php artisan test --filter=t: failed. ...' },
-  { id: 'G2', kind: 'goal', evidence: 'harness: claimed test "t" was never run.' },
-  { id: 'G3', kind: 'goal', evidence: 'auditor rejected the proof: asserts nothing' },
-  { id: 'G4', kind: 'goal', evidence: 'harness: test "t" was run but did not pass.' },
-  { id: 'G5', kind: 'goal', evidence: 'harness: t passes on base: ..., so it does not prove the change.' },
+  { id: 'G1', kind: 'goal', evidence: 'reviewer: the endpoint does not validate x' },
+  { id: 'G2', kind: 'goal', file: 'tests/Feature/FooTest.php', evidence: 'reviewer: not delivered' },
 ]);
-check(JSON.stringify(r.implementer.map(b => b.id)) === '["F1","G1","G4"]', 'source finding and failing goal tests go to the implementer', r.implementer.map(b => b.id));
-check(JSON.stringify(r.test_author.map(b => b.id)) === '["F2","G2","G3","G5"]', 'test findings, missing/unrun/rejected/base-green proofs go to the test author', r.test_author.map(b => b.id));
+check(JSON.stringify(r.implementer.map(b => b.id)) === '["F1","G1","G2"]', 'source findings and undelivered goals go to the implementer', r.implementer.map(b => b.id));
+check(JSON.stringify(r.test_author.map(b => b.id)) === '["F2"]', 'findings on a test path go to the test author', r.test_author.map(b => b.id));
 
 // ---------- a project, its remote, a slot ----------
 function setup(name, extraCfg = {}) {
@@ -51,7 +48,8 @@ function setup(name, extraCfg = {}) {
   fs.writeFileSync(path.join(slot, 'f.js'), 'a\n'); g(['add', '.'], slot); g(['commit', '-qm', 'base'], slot);
   g(['remote', 'add', 'origin', remote], slot); g(['push', '-q', 'origin', 'main'], slot); g(['fetch', '-q', 'origin'], slot);
   g(['checkout', '-qb', 'conveyor/kb-9'], slot);
-  fs.writeFileSync(path.join(slot, 'f.js'), 'b\n'); g(['commit', '-qam', 'conveyor: KB-9 implement'], slot);
+  fs.writeFileSync(path.join(slot, 'f.js'), 'b\n'); fs.mkdirSync(path.join(slot, 'tests'));
+  fs.writeFileSync(path.join(slot, 'tests', 'f.test.js'), '// t\n'); g(['add', '.'], slot); g(['commit', '-qm', 'conveyor: KB-9 implement'], slot);
   const runDir = path.join(tmp, 'run'); fs.mkdirSync(runDir);
   const cfg = { project: { repo: slot }, limits: { stop_file: '.conveyor/STOP' }, store: { runs: path.join(tmp, 'runs') },
     scm: { remote: 'origin', base: 'main' }, agents: { models: { implementer: 'sonnet', test_author: 'sonnet' } },
@@ -61,14 +59,13 @@ function setup(name, extraCfg = {}) {
   fs.writeFileSync(path.join(runDir, 'task.json'), JSON.stringify({ key: 'KB-9', branch: 'conveyor/kb-9' }));
   fs.writeFileSync(path.join(runDir, 'journal.json'), JSON.stringify({ stage: 'GOALS', workspace: { slot: 'slot-1', path: slot, branch: 'conveyor/kb-9' },
     checkpoints: { TESTS: { uncovered: [] } } }));
-  fs.writeFileSync(path.join(runDir, 'goals.json'), JSON.stringify({ goals: [{ id: 'G1', claim: 'x', proof: { type: 'test', detail: 'test_x' } }] }));
+  fs.writeFileSync(path.join(runDir, 'goals.json'), JSON.stringify({ goals: [{ id: 'G1', claim: 'x' }] }));
   execFileSync(process.execPath, [path.join(ENGINE_DIR, 'review', 'engine.js'), 'goals', '--repo', slot, '--ticket', 'KB-9', '--file', path.join(runDir, 'goals.json')], { stdio: 'ignore' });
   return { tmp, slot, runDir, cfg };
 }
-const PASSING = [{ command: 'node --test --test-name-pattern=test_x', output: '# pass 1\n# fail 0' }];
-const UNPROVEN = { verifier: { bash: [], out: { items: [{ id: 'G1', status: 'unproven', evidence: 'no test yet' }] } } };
-const PROVEN = { verifier: { bash: PASSING, out: { items: [{ id: 'G1', status: 'proven', evidence: 'ran', test_ref: 'test_x' }] } },
-  auditor: { out: { audits: [{ id: 'G1', verdict: 'accept', reason: 'ok' }] } } };
+const verdict = status => ({ reviewer: { out: { findings: [], least_confident: [], resolved: [{ id: 'G1', status, reason: status === 'proven' ? 'delivered' : 'not delivered yet' }] } } });
+const UNPROVEN = verdict('unproven');
+const PROVEN = verdict('proven');
 
 async function runPipeline(s, scripts, opts = {}) {
   const script = path.join(s.tmp, 'review-script.json');
@@ -77,7 +74,7 @@ async function runPipeline(s, scripts, opts = {}) {
   fs.writeFileSync(next, JSON.stringify(scripts[1] || scripts[0]));
   const agentLog = path.join(s.tmp, 'agents.jsonl');
   const env = { ...process.env, CONVEYOR2_RUN_DIR: s.runDir, CONVEYOR2_PIPELINE: '1', CONVEYOR_REVIEW_CLAUDE: REVIEW_FAKE,
-    CONVEYOR_REVIEW_TEST_CMD: 'node --test', FAKE_CLAUDE_SCRIPT: script, FAKE_NEXT_SCRIPT: next, FAKE_AGENT_LOG: agentLog,
+    FAKE_CLAUDE_SCRIPT: script, FAKE_NEXT_SCRIPT: next, FAKE_AGENT_LOG: agentLog,
     ...(opts.env || {}) };
   const res = await pipeline.reviewAndSuite({ runDir: s.runDir, cfg: s.cfg, engineDir: ENGINE_DIR, claude: AGENT_FAKE, env,
     baseArgs: ['--plugin-dir', ENGINE_DIR], key: 'KB-9', onChild: () => {}, stopped: () => !!opts.stopped, detectLimit: () => null });
@@ -109,7 +106,7 @@ async function runPipeline(s, scripts, opts = {}) {
     const s = setup('green');
     const { res, agents, j, out } = await runPipeline(s, [UNPROVEN, PROVEN]);
     check(res.status === 'green', 'blocked round, one fix, then green', res);
-    check(agents.length === 1 && agents[0].role === 'test_author', 'an unproven goal went to the test author, once', agents.map(a => a.role));
+    check(agents.length === 1 && agents[0].role === 'implementer', 'an unproven goal went to the implementer, once', agents.map(a => a.role));
     const argv = (agents[0] || {}).argv || [];
     check(argv.includes('--plugin-dir') && argv.includes('--json-schema') && argv[argv.indexOf('--model') + 1] === 'sonnet', 'agent keeps the engine hooks, its model and a schema', argv);
     check(/G1/.test((agents[0] || {}).prompt || '') && /Fix ONLY/.test((agents[0] || {}).prompt || ''), 'agent prompt holds only its blockers', (agents[0] || {}).prompt);
@@ -117,7 +114,7 @@ async function runPipeline(s, scripts, opts = {}) {
     check(j.fix_loops_used === 1, 'one unit of the fix budget spent', j.fix_loops_used);
     check(fs.existsSync(path.join(s.runDir, 'review-r1.json')) && fs.existsSync(path.join(s.runDir, 'review-r2.json')) && out.review === 'review-r2.json', 'one review JSON per round; pipeline.json names the last', out);
     const dec = readJson(path.join(s.runDir, 'decisions.json'));
-    check(dec.length === 1 && dec[0].by === 'test_author', 'agent decisions appended to decisions.json', dec);
+    check(dec.length === 1 && dec[0].by === 'implementer', 'agent decisions appended to decisions.json', dec);
     check(/fix|round 2/.test(g(['log', '-3', '--format=%s'], s.slot)), 'the fix was committed as a round', g(['log', '-3', '--format=%s'], s.slot));
     check(g(['status', '--porcelain'], s.slot) === '', 'slot left clean');
   }
@@ -128,6 +125,18 @@ async function runPipeline(s, scripts, opts = {}) {
     const { res, agents } = await runPipeline(s, [UNPROVEN]);
     check(res.status === 'needs_help' && /budget/.test(res.reason), 'no budget: needs_help, no agent', res);
     check(agents.length === 0, 'no fix agent called without budget');
+  }
+
+  // ---------- suite: only the diff's test files ----------
+  {
+    const { changedTests } = require('../../engine/skills/run/lib/changed-tests');
+    const s = setup('narrow');
+    const n = changedTests({ repo: s.slot, base: 'origin/main', command: 'npm test --' });
+    check(JSON.stringify(n.files) === '["tests/f.test.js"]' && n.command === 'npm test -- tests/f.test.js', 'suite command narrowed to the test files in the diff', n);
+    g(['rm', '-q', 'tests/f.test.js'], s.slot); g(['commit', '-qm', 'drop test'], s.slot);
+    check(changedTests({ repo: s.slot, base: 'origin/main', command: 'x' }).command === null, 'no test file in the diff: nothing to run');
+    const { res, out } = await runPipeline(s, [PROVEN]);
+    check(res.status === 'green' && out.suite_skipped, 'no test file in the diff: suite skipped, green', out);
   }
 
   // ---------- suite: infra and uncovered ----------
