@@ -74,12 +74,13 @@ console.log('\nautoupdate: server start');
   check(s.loaded_sha === B && au.status(s, Date.now()) === 'current', 'after the restart: the prompt clears', JSON.stringify(s));
 }
 
+console.log('\nautoupdate: install prefix (update replaces the copy Claude loads)');
+check(au.installPrefix('C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@artisan\\conveyor2-mcp', 'win32') === 'C:\\Users\\u\\AppData\\Roaming\\npm', 'windows global install: its own prefix, not the current npm\'s');
+check(au.installPrefix('/usr/local/lib/node_modules/@artisan/conveyor2-mcp', 'linux') === '/usr/local', 'posix global install: prefix above lib');
+check(au.installPrefix('/home/u/.nvm/versions/node/v22/lib/node_modules/@artisan/conveyor2-mcp', 'darwin') === '/home/u/.nvm/versions/node/v22', 'version-manager prefix kept');
+check(au.installPrefix('C:\\Users\\u\\conveyor2', 'win32') === null, 'git checkout: no prefix (npm decides)');
+check(au.installPrefix('/home/u/proj/node_modules/@artisan/conveyor2-mcp', 'linux') === null, 'local (non-global) install: no prefix');
+
 fs.rmSync(HOME, { recursive: true, force: true });
-
-// The installer updates the copy that is running, not the first npm's global folder.
-check(au.ownPrefix('C:\\Users\\u\\AppData\\Roaming\\Flock\\node-global\\26\\node_modules\\@artisan\\conveyor2-mcp\\mcp', 'win32') === 'C:\\Users\\u\\AppData\\Roaming\\Flock\\node-global\\26', 'windows: prefix is the folder holding node_modules', au.ownPrefix('C:\\Users\\u\\AppData\\Roaming\\Flock\\node-global\\26\\node_modules\\@artisan\\conveyor2-mcp\\mcp', 'win32'));
-check(au.ownPrefix('/usr/local/lib/node_modules/@artisan/conveyor2-mcp/mcp', 'linux') === '/usr/local', 'unix: prefix drops lib/node_modules');
-check(au.ownPrefix('/home/u/src/conveyor2/mcp', 'linux') === null, 'a dev checkout has no prefix (plain -g)');
-
 console.log(failed ? `\n${failed} failed` : '\nall passed');
 process.exit(failed ? 1 : 0);
