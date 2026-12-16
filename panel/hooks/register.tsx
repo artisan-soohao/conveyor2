@@ -70,7 +70,7 @@ export const STEPS: { label: string; stages: string[] }[] = [
   { label: 'Classify', stages: ['CLASSIFY'] },
   { label: 'Slot', stages: ['CLAIM', 'CLAIMED'] },
   { label: 'Plan', stages: ['PLAN', 'PLAN_GATE'] },
-  { label: 'Build', stages: ['IMPLEMENT', 'GOALS'] },
+  { label: 'Build', stages: ['IMPLEMENT', 'TESTS', 'GOALS'] },
   { label: 'Review', stages: ['REVIEW'] },
   { label: 'Test', stages: ['SUITE'] },
   { label: 'MR', stages: ['SHIP'] },
