@@ -166,7 +166,8 @@ agents:
 | `conveyor_init` | Write `.conveyor/config.yml` for a project. |
 
 You'll get a desktop notification when a run ends. For Jira tickets, the run also comments on
-the ticket.
+the ticket and labels it: `conveyor-running` while it works, then `conveyor-pr-open` (a PR is
+open: done) or `conveyor-needs-help`. That holds for runs you start too, not only scheduled ones.
 
 **Scheduled tickets:** label a ticket `scheduled` while it's in To Do. Conveyor swaps that label
 to `conveyor-running`, then to `conveyor-pr-open` or `conveyor-needs-help`. To queue a ticket

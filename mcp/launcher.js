@@ -108,7 +108,7 @@ const ticketDirect = (step, status) => {
 }
 {
   const r = ticketDirect('start');
-  if (r.ok) fs.writeSync(log, `[launcher] ticket read directly from ${r.server} into ticket.txt (${r.chars} chars)${r.picked_up === true ? '; labelled conveyor-running' : r.picked_up === false ? `; could not label it conveyor-running (${r.label_error}), the run does it` : ''}\n`);
+  if (r.ok) fs.writeSync(log, `[launcher] ticket read directly from ${r.server} into ticket.txt (${r.chars} chars)${r.labelled === true ? '; labelled conveyor-running' : r.picked_up === false ? `; could not label it conveyor-running (${r.label_error}), the run does it` : r.labelled === false ? `; could not label it conveyor-running (${r.label_error})` : ''}\n`);
   else if (!r.skipped) fs.writeSync(log, `[launcher] ticket not read directly (${r.reason}); the run reads it with its Jira tool\n`);
 }
 // This launcher is detached and has no console. stderr goes to the log (an
@@ -266,7 +266,7 @@ function finish(code, err) {
       : `kept ${ws.slot} (${outcome.status}: work may be in it)`;
   }
 
-  // Labels and status after the outcome (scheduled labels, pr_open transition), when the launcher
+  // Labels and status after the outcome (conveyor-pr-open / conveyor-needs-help, pr_open transition), when the launcher
   // handles Jira; done before the run reads as finished, so nobody sees a finished run with stale labels.
   let trackerNote = null;
   if ((readJson(path.join(runDir, 'tracker.json'), {}) || {}).direct && !(outcome.reason === 'stopped')) {

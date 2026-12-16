@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased: every run's ticket is labelled, not only scheduled ones
+
+- **A run you start yourself is labelled too.** `conveyor-running` when it starts, then
+  `conveyor-pr-open` (`pr_opened`: done) or `conveyor-needs-help` at the end, as a scheduled run is.
+  Before this a run from `conveyor_start` left the ticket's labels alone, so a done ticket showed
+  nothing in Jira. Its scheduler label (if any) is left alone; only a scheduled run loses it.
+- **The final label is replaced, not added to.** An end removes the other of `conveyor-pr-open` /
+  `conveyor-needs-help`, so a re-run that opens a PR no longer leaves `conveyor-needs-help` behind.
+- **The direct Jira path finds the server in `run.mcp_servers`.** With neither `tracker.mcp_server` nor
+  `scheduler.mcp_server` set, the one Jira server (`atlassian` / `jira` in its name) in
+  `run.mcp_servers` is used, so projects that only list it there (the Tealive repos) get the launcher's
+  labels and `pr_open` transition instead of leaving them to the model.
+
 ## Unreleased: review is code review only
 
 - **No more proofs in review.** The review engine no longer runs a verifier, the harness's targeted tests, the
