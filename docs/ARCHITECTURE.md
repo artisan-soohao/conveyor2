@@ -177,13 +177,15 @@ run ends. Auto-memory is off for every run (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`)
 is cached in `~/.conveyor2/atlassian-cloud-ids.json`. When the server's output says its login has
 expired, the call fails at once with that error.
 
-`mcp/ticket-direct.js` uses `tracker.mcp_server`, or `scheduler.mcp_server` if that isn't set:
+`mcp/ticket-direct.js` uses `tracker.mcp_server`, else `scheduler.mcp_server`, else the one Jira
+server (`atlassian` or `jira` in its name) in `run.mcp_servers`:
 
-- `start` (launcher): writes `ticket.txt` as plain text. For a scheduled run it also swaps the
-  label for `conveyor-running`.
+- `start` (launcher): writes `ticket.txt` as plain text and adds `conveyor-running`, for every
+  run. A scheduled run also loses its scheduler label.
 - `claimed` (run skill, after the slot claim): transitions to `tracker.states.claimed`.
-- `end` (launcher): sets `conveyor-pr-open` or `conveyor-needs-help` and the `pr_open` transition.
-  An interrupted run keeps `conveyor-running`.
+- `end` (launcher), for every run, scheduled or started by hand: swaps `conveyor-running` (and
+  the other final label an earlier run left) for `conveyor-pr-open` or `conveyor-needs-help`, and
+  makes the `pr_open` transition. An interrupted run keeps `conveyor-running`.
 
 What happened goes into `tracker.json`. The run skill does by hand any step not marked done.
 Comments on the ticket are still written by the model (`jira-adapter`'s `tracker.comment`:

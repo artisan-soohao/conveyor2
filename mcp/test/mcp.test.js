@@ -256,9 +256,11 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     check(!/https?:\/\//.test(seen) && !/iconUrl|statusCategory|expand/.test(seen), 'and none of the API\'s URLs, ids and icons', seen);
     check(/ticket read directly from jira-fake into ticket\.txt/.test(fs.readFileSync(path.join(dirT, 'claude.log'), 'utf8')), 'claude.log says the ticket was read directly');
     const trT = JSON.parse(fs.readFileSync(path.join(dirT, 'tracker.json'), 'utf8'));
-    check(trT.direct === true && trT.read === true && trT.picked_up === null, 'tracker.json tells the run the launcher handles Jira (no labels on a run started by hand)', JSON.stringify(trT));
+    check(trT.direct === true && trT.read === true && trT.picked_up === null && trT.labelled === true, 'tracker.json tells the run the launcher handles Jira and labelled it (no pick-up on a run started by hand)', JSON.stringify(trT));
     const cT = calls().filter(x => x.arguments && x.arguments.issueIdOrKey === 'KB-177');
-    check(!cT.some(x => x.call === 'editJiraIssue'), 'a run started by hand gets no Conveyor labels', JSON.stringify(cT));
+    const lT = cT.filter(x => x.call === 'editJiraIssue').map(x => x.arguments.fields.labels);
+    check(JSON.stringify(lT) === JSON.stringify([['scheduled', 'conveyor-running'], ['scheduled', 'conveyor-pr-open']]) && /labelled conveyor-pr-open/.test(runJson(idT).tracker_note || ''),
+      'a run started by hand is labelled conveyor-running, then conveyor-pr-open on pr_opened (other labels kept)', JSON.stringify(lT));
     check(/"claimed":"moved to In Progress"/.test(fs.readFileSync(path.join(dirT, 'fake-claimed.json'), 'utf8')) && cT.some(x => x.call === 'transitionJiraIssue' && x.arguments.transition.id === '21'),
       'after the slot claim, ticket-direct.js claimed moves it to tracker.states.claimed (matched by the status it leads to)', JSON.stringify(cT));
     check(cT.some(x => x.call === 'transitionJiraIssue' && x.arguments.transition.id === '31') && /moved to In Review/.test(runJson(idT).tracker_note || ''),
@@ -714,6 +716,27 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
       check(st.ok && st.picked_up === true && /Story points: 3/.test(tt) && /Link: is blocked by KB-2/.test(tt), 'ticket-direct start on V2 writes ticket.txt and swaps the label', JSON.stringify(st));
       check(cl.ok && /moved to In Progress/.test(cl.claimed) && en.ok && /labelled conveyor-pr-open; moved to In Review/.test(en.end), 'claimed and end transition by targetStatus and relabel', JSON.stringify([cl, en]));
       check(callsOf('editJiraIssue').map(x => x.arguments.fields[0].value.join()).join(' | ') === 'conveyor-running | conveyor-pr-open', 'the label edits keep only what Conveyor changes', JSON.stringify(callsOf('editJiraIssue')));
+
+      // A run started by hand, whose config names its Jira server only in run.mcp_servers: labelled too,
+      // and its end swaps conveyor-running for conveyor-needs-help.
+      reset();
+      const rh = path.join(tmp, 'run-v2-hand');
+      fs.mkdirSync(rh, { recursive: true });
+      fs.writeFileSync(path.join(rh, 'resolved-config.json'), JSON.stringify({ project: { repo }, run: { mcp_servers: ['GitLab', 'jira-v2'] }, tracker: { provider: 'jira', site: 'kotabuku.atlassian.net', states: {} } }));
+      fs.writeFileSync(path.join(rh, 'task.json'), JSON.stringify({ key: 'KB-9' }));
+      const hs = await td.run(rh, 'start', { timeoutMs: 5000 });
+      const he = await td.run(rh, 'end', { timeoutMs: 5000, status: 'needs_help' });
+      check(hs.ok && hs.server === 'jira-v2' && hs.picked_up === null && hs.labelled === true, 'with no tracker.mcp_server, the one Jira server in run.mcp_servers is used; a hand-started run is labelled, not picked up', JSON.stringify(hs));
+      check(he.ok && /labelled conveyor-needs-help/.test(he.end) && callsOf('editJiraIssue').map(x => x.arguments.fields[0].value.join()).join(' | ') === 'scheduled,conveyor-running | scheduled,conveyor-needs-help',
+        'its end swaps conveyor-running for conveyor-needs-help, leaving the other labels', JSON.stringify([he, callsOf('editJiraIssue')]));
+      // The final label an earlier run left is replaced, not added to.
+      const edits = [];
+      const stub = { session: async (o, fn) => fn({}), editLabels: async (api, key, change) => { edits.push(change); return { changed: true }; } };
+      await td.run(rh, 'end', { direct: stub, status: 'needs_help' });
+      await td.run(rh, 'end', { direct: stub, status: 'pr_opened' });
+      check(edits[0].add.join() === 'conveyor-needs-help' && edits[0].remove.includes('conveyor-pr-open') && edits[0].remove.includes('conveyor-running')
+        && edits[1].add.join() === 'conveyor-pr-open' && edits[1].remove.includes('conveyor-needs-help') && !edits.some(e => e.remove.includes('scheduled')),
+        'an end removes the other final label too; a hand-started run never removes the scheduler label', JSON.stringify(edits));
     }
 
     process.env.CONVEYOR2_CLAUDE = saved.c;

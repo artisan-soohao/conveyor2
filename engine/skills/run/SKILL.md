@@ -59,19 +59,24 @@ The scheduler started this run from a Jira ticket carrying the scheduler label
 (`scheduler_label` in `task.json`, else `scheduler.label`, default `scheduled`). It never
 waits for a human: there is no plan gate (`stages.plan.approval` is already `auto` in
 `resolved-config.json`), the plan is posted to the ticket as a record, and every open
-question is decided by the run itself (see "Decide, don't ask"). Keep the labels
-honest, through the `jira-adapter` `tracker.label` binding, reading the ticket's
-current labels first and changing only these (never drop other labels):
+question is decided by the run itself (see "Decide, don't ask"). Its labels follow
+"Ticket labels" below, plus one rule of its own: if the first label edit fails, outcome
+`blocked` ("could not mark the ticket as picked up"): without it the ticket is picked again.
 
-- Right after the ticket is read (step 2): remove the scheduler label, add `conveyor-running`
-  (a resumed run finds `conveyor-running` already there: leave it).
-  If that edit fails, outcome `blocked` ("could not mark the ticket as picked up"): without it the ticket is picked again.
+## Ticket labels (every run from a Jira key, scheduled or started by hand)
+
+Keep the labels honest, through the `jira-adapter` `tracker.label` binding, reading the
+ticket's current labels first and changing only these (never drop other labels):
+
+- Right after the ticket is read (step 2): add `conveyor-running`, and for a scheduled run
+  remove the scheduler label (a resumed run finds `conveyor-running` already there: leave it).
 - At the end: remove `conveyor-running`, add `conveyor-pr-open` for `pr_opened`,
-  otherwise `conveyor-needs-help` (including `needs_detail`, `plan_rejected`, `blocked`, `env_failed`).
+  otherwise `conveyor-needs-help` (including `needs_detail`, `plan_rejected`, `blocked`, `env_failed`),
+  and remove the other of those two (left by an earlier run).
   A human re-queues a ticket by putting the scheduler label back and removing these.
 
 **When the launcher handles Jira** (`$CONVEYOR2_RUN_DIR/tracker.json` has `"direct": true`), it
-already did the first edit if `picked_up` is `true` (do it yourself only when it is `false`),
+already did the first edit if `labelled` is `true` (do it yourself only when it is `false`),
 and it does the end labels itself after you record the outcome: skip them.
 
 ## Decide, don't ask
