@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { HEARTBEAT_STALE_MS, UPDATE_LOCK_MS, lostReason, reviewOn, settingsScript, slotStatus, updateStatus } from './register'
+import { HEARTBEAT_STALE_MS, UPDATE_LOCK_MS, installedLabel, lostReason, reviewOn, settingsScript, slotStatus, updateStatus } from './register'
 
 const PANE = {
   plugin: 'conveyor-panel',
@@ -229,6 +229,12 @@ test('updateStatus: installing, then restart, then available, else current', asy
   expect(updateStatus({ installed_sha: B, available_sha: B, updated_at: now - 100, loaded_at: now - 10 }, now)).toBe('current')
 })
 
+test('installedLabel: the version when recorded, else the short hash', async () => {
+  expect(installedLabel({ installedVersion: '2.2.0', installedSha: A })).toBe('v2.2.0')
+  expect(installedLabel({ installedVersion: null, installedSha: A })).toBe('aaaaaaa')
+  expect(installedLabel({ installedVersion: null, installedSha: null })).toBe('unknown')
+})
+
 test('an available update shows an Update button that starts the installer the server recorded', async ($, on) => {
   const ran: string[][] = []
   const toasts: string[] = []
@@ -245,11 +251,11 @@ test('an available update shows an Update button that starts the installer the s
     await $.command.run({ command: 'conveyor', args: '' } as any)
 
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-    expect(await ui.find({ type: 'Text', text: /Conveyor update available: bbbbbbb/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /Conveyor aaaaaaa · update available/ })).toBeTruthy()
     await ui.press({ type: 'Button', key: 'update-install' } as any)
     expect(ran).toEqual([[RUNNER.node, RUNNER.script, 'install']])
-    expect(toasts.some(t => /Installing Conveyor bbbbbbb/.test(t))).toBe(true)
-    expect(await ui.find({ type: 'Text', text: /Installing Conveyor bbbbbbb/ })).toBeTruthy()
+    expect(toasts.some(t => /Installing Conveyor update…/.test(t))).toBe(true)
+    expect(await ui.find({ type: 'Text', text: /Installing Conveyor update…/ })).toBeTruthy()
     expect(await ui.find({ type: 'Button', key: 'update-install' } as any)).toBeFalsy()
     await ui.unmount()
   } finally { delete FILES[UPD] }
@@ -257,13 +263,13 @@ test('an available update shows an Update button that starts the installer the s
 
 test('after an install the pane asks for a restart', async ($, on) => {
   const now = Date.now()
-  FILES[UPD] = JSON.stringify({ installed_sha: B, available_sha: B, updated_at: now - 1000, loaded_at: now - 60000, runner: RUNNER })
+  FILES[UPD] = JSON.stringify({ installed_sha: B, installed_version: '2.3.0', available_sha: B, updated_at: now - 1000, loaded_at: now - 60000, runner: RUNNER })
   try {
     fakeDisk(on)
     await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
     await $.command.run({ command: 'conveyor', args: '' } as any)
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-    expect(await ui.find({ type: 'Text', text: /Conveyor bbbbbbb installed/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /Conveyor v2\.3\.0 installed/ })).toBeTruthy()
     expect(await ui.find({ type: 'Text', text: /Restart to load it/ })).toBeTruthy()
     expect(await ui.find({ type: 'Button', key: 'update-install' } as any)).toBeFalsy()
     await ui.unmount()
@@ -271,13 +277,13 @@ test('after an install the pane asks for a restart', async ($, on) => {
 })
 
 test('up to date: a quiet line with a Check button', async ($, on) => {
-  FILES[UPD] = JSON.stringify({ installed_sha: A, available_sha: A, checked_at: Date.now(), runner: RUNNER })
+  FILES[UPD] = JSON.stringify({ installed_sha: A, installed_version: '2.2.0', available_sha: A, checked_at: Date.now(), runner: RUNNER })
   try {
     fakeDisk(on)
     await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
     await $.command.run({ command: 'conveyor', args: '' } as any)
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-    expect(await ui.find({ type: 'Text', text: /Conveyor aaaaaaa · up to date/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /Conveyor v2\.2\.0 · up to date · checked \d\d:\d\d/ })).toBeTruthy()
     expect(await ui.find({ type: 'Button', key: 'update-check' } as any)).toBeTruthy()
     await ui.unmount()
   } finally { delete FILES[UPD] }

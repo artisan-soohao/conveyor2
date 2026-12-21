@@ -44,6 +44,7 @@ export type UpdateView = {
   /** installing | restart (installed after the running server started) | available | current */
   status: 'installing' | 'restart' | 'available' | 'current'
   installedSha: string | null
+  installedVersion: string | null
   availableSha: string | null
   checkedAt: number | null
   /** the last check or install failure, one line */

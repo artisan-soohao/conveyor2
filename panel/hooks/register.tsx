@@ -42,6 +42,7 @@ export const updateView = (s: any, now: number): UpdateView | null => {
   return {
     status: updateStatus(s, now),
     installedSha: s.installed_sha || null,
+    installedVersion: typeof s.installed_version === 'string' && s.installed_version ? s.installed_version : null,
     availableSha: s.available_sha || null,
     checkedAt: Number(s.checked_at) || null,
     lastError: s.last_error || null,
@@ -63,6 +64,18 @@ export const settingsScript = (updaterScript: string): string =>
   fwd(updaterScript).replace(/\/mcp\/[^/]+$/, '/engine/lib/settings.js')
 
 const short = (sha: string | null) => (sha ? sha.slice(0, 7) : 'unknown')
+
+/* What the panel calls the installed Conveyor: its version (v2.2.0), or the short
+ * commit hash when update.json predates installed_version. */
+export const installedLabel = (upd: Pick<UpdateView, 'installedVersion' | 'installedSha'>): string =>
+  upd.installedVersion ? `v${upd.installedVersion}` : short(upd.installedSha)
+
+/* The update line's text, before " · checked HH:MM". */
+export const updateLine = (upd: UpdateView): string =>
+  upd.status === 'installing' ? 'Installing Conveyor update…'
+    : upd.status === 'restart' ? `Conveyor ${installedLabel(upd)} installed`
+    : upd.status === 'available' ? `Conveyor ${installedLabel(upd)} · update available`
+    : `Conveyor ${installedLabel(upd)} · up to date`
 
 /* The run skill's stages, grouped into the steps the pane shows. */
 export const STEPS: { label: string; stages: string[] }[] = [
@@ -356,13 +369,13 @@ async function setReview($: any, on: boolean) {
 
 async function checkForUpdate($: any) {
   const r = await runUpdater($, 'check')
-  if (r && r.status) $.ui.toast(r.status === 'available' ? `Conveyor update available: ${short(r.available_sha)}` : r.status === 'current' ? 'Conveyor is up to date.' : `Conveyor: ${r.status}`)
+  if (r && r.status) $.ui.toast(r.status === 'available' ? 'Conveyor update available.' : r.status === 'current' ? 'Conveyor is up to date.' : `Conveyor: ${r.status}`)
   else if (r && r.reason) $.ui.toast(`Conveyor update check failed: ${r.reason}`)
 }
 
 async function installUpdate($: any) {
   const r = await runUpdater($, 'install')
-  $.ui.toast(r && r.started ? `Installing Conveyor ${short(r.sha)}…` : `Conveyor update not started: ${(r && r.reason) || 'unknown reason'}`)
+  $.ui.toast(r && r.started ? 'Installing Conveyor update…' : `Conveyor update not started: ${(r && r.reason) || 'unknown reason'}`)
 }
 
 /* Only write when something changed, so the pane redraws on news alone. */
@@ -606,10 +619,7 @@ export const register: Register = on => {
             color={upd.status === 'available' ? 'suggestion' : upd.status === 'restart' ? 'warning' : undefined}
             dimColor={upd.status === 'current'}
           >
-            {upd.status === 'installing' ? `Installing Conveyor ${short(upd.availableSha)}…`
-              : upd.status === 'restart' ? `Conveyor ${short(upd.installedSha)} installed`
-              : upd.status === 'available' ? `Conveyor update available: ${short(upd.availableSha)}`
-              : `Conveyor ${short(upd.installedSha)} · up to date`}
+            {updateLine(upd)}
             {upd.checkedAt && upd.status !== 'restart' ? ` · checked ${new Date(upd.checkedAt).toTimeString().slice(0, 5)}` : ''}
           </Text>
           <Box flexDirection="row" gap={1}>
