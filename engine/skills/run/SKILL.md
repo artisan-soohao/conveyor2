@@ -587,10 +587,15 @@ if one exists (its findings too). The Jira comment says the same. The outcome is
 3. Open the PR into `scm.pr.target`, naming the target explicitly:
    - GitHub: `gh pr create --base <target> --head <branch> --title "..." --body-file <file>` (+ `--draft` unless opened ready, above)
    - GitLab: use the **GitLab MCP** only, never `glab`: the tool whose name ends in
-     `create_merge_request`, with `target_branch` = the target, `source_branch` = the
-     branch, the title, the description from the body file, and `draft: true` unless opened ready
-     (or a `Draft: ` title prefix if the tool has no draft option). Match it by name
-     suffix, as the `jira-adapter` does. If none is available in this session, record
+     `create_merge_request` (community GitLab MCP servers) or `save_merge_request`
+     (GitLab's official MCP server; call it without `merge_request_iid` to create), with
+     `project_id` = the project's full path from the remote URL (e.g. `group/repo`),
+     `target_branch` = the target, `source_branch` = the branch, the title, the description
+     from the body file, and `draft: true` unless opened ready (or a `Draft: ` title prefix
+     if the tool has no draft option, as the official `save_merge_request` has none). Match
+     it by name suffix, as the `jira-adapter` does. To update an MR that is already open,
+     use the tool ending in `update_merge_request`, or `save_merge_request` with its
+     `merge_request_iid`. If none is available in this session, record
      `needs_help` with "no GitLab MCP in this session" and the pushed branch name.
    Add `scm.pr.reviewers` if set. Write the body to a file in the run dir first.
 4. PR body (written to `$CONVEYOR2_RUN_DIR/pr-body.md`), in this order: what

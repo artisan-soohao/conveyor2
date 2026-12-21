@@ -48,6 +48,7 @@ const cases = [
   ['mcp-write', { tool_name: 'mcp__0ac93a67-dadc-4db8-be26-0687aa5e8372__executeWrite', tool_input: { name: 'addWorklogToJiraIssue' } }, 'an Atlassian V2 executeWrite'],
   ['mcp-write', { tool_name: 'mcp__atlassian-kb-v2__executeDestructive', tool_input: { name: 'deleteJiraIssue' } }, 'an Atlassian V2 executeDestructive'],
   ['mcp-write', { tool_name: 'mcp__GitLab__create_merge_request', tool_input: { target_branch: 'main', source_branch: 'conveyor/kb-5' } }, 'an MR over MCP'],
+  ['mcp-write', { tool_name: 'mcp__GitLab__save_merge_request', tool_input: { target_branch: 'main', source_branch: 'conveyor/kb-5' } }, 'an MR over the official GitLab MCP'],
   ['agent', { tool_name: 'Agent', tool_input: { subagent_type: 'conveyor:conveyor-implementer' } }, 'starting an agent'],
 ];
 

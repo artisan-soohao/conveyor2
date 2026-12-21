@@ -108,11 +108,20 @@ console.log('\nMCP git tools');
 setup({});
 ['mcp__GitLab__push_files', 'mcp__GitLab__create_or_update_file', 'mcp__GitLab__create_branch', 'mcp__github__delete_branch']
   .forEach(n => expectDeny(`remote write: ${n}`, 'mcp-write', { tool_name: n, tool_input: {} }));
-['mcp__GitLab__merge_merge_request', 'mcp__github__merge_pull_request']
+['mcp__GitLab__add_branch', 'mcp__GitLab__add_commit', 'mcp__GitLab__apply_suggestion']
+  .forEach(n => expectDeny(`official GitLab remote write: ${n}`, 'mcp-write', { tool_name: n, tool_input: {} }));
+['mcp__GitLab__merge_merge_request', 'mcp__github__merge_pull_request', 'mcp__GitLab__accept_merge_request']
   .forEach(n => expectDeny(`merge: ${n}`, 'mcp-write', { tool_name: n, tool_input: {} }));
 expectAllow('create PR into the target', 'mcp-write', { tool_name: 'mcp__GitLab__create_merge_request', tool_input: { target_branch: 'main', source_branch: BRANCH } });
 expectDeny('create PR into another target', 'mcp-write', { tool_name: 'mcp__GitLab__create_merge_request', tool_input: { target_branch: 'develop', source_branch: BRANCH } });
 expectDeny('create PR from another branch', 'mcp-write', { tool_name: 'mcp__github__create_pull_request', tool_input: { base: 'main', head: 'feature/x' } });
+expectAllow('official: create MR into the target', 'mcp-write', { tool_name: 'mcp__GitLab__save_merge_request', tool_input: { project_id: 'g/r', target_branch: 'main', source_branch: BRANCH, title: 'Draft: x' } });
+expectDeny('official: create MR into another target', 'mcp-write', { tool_name: 'mcp__GitLab__save_merge_request', tool_input: { project_id: 'g/r', target_branch: 'develop', source_branch: BRANCH } });
+expectDeny('official: create MR from another branch', 'mcp-write', { tool_name: 'mcp__GitLab__save_merge_request', tool_input: { project_id: 'g/r', target_branch: 'main', source_branch: 'feature/x' } });
+expectDeny('official: create MR with no target', 'mcp-write', { tool_name: 'mcp__GitLab__save_merge_request', tool_input: { project_id: 'g/r', source_branch: BRANCH } });
+expectAllow('official: update the open MR', 'mcp-write', { tool_name: 'mcp__GitLab__save_merge_request', tool_input: { project_id: 'g/r', merge_request_iid: 7, description: 'x' } });
+expectDeny('official: retarget the open MR', 'mcp-write', { tool_name: 'mcp__GitLab__save_merge_request', tool_input: { project_id: 'g/r', merge_request_iid: 7, target_branch: 'develop' } });
+expectAllow('official: read-only tool untouched', 'mcp-write', { tool_name: 'mcp__GitLab__get_merge_request', tool_input: { project_id: 'g/r', merge_request_iid: 7 } });
 expectAllow('read-only MCP tool untouched', 'mcp-write', { tool_name: 'mcp__GitLab__get_project', tool_input: {} });
 expectAllow('Jira comment untouched', 'mcp-write', { tool_name: 'mcp__atlassian__addCommentToJiraIssue', tool_input: {} });
 

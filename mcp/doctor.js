@@ -67,7 +67,7 @@ function doctor({ repo, runGuardrailSuite = true }) {
     else if (spawnSync(gh, ['auth', 'status'], { encoding: 'utf8', timeout: 30000 }).status === 0) ok('pr', 'gh is signed in');
     else warn('pr', 'gh is not signed in', 'run gh auth login');
   } else if (cfg.scm.provider === 'gitlab') {
-    warn('pr', 'merge requests are opened through your GitLab MCP; this check cannot see it', 'make sure a GitLab MCP with create_merge_request works in Claude Code (no glab needed)');
+    warn('pr', 'merge requests are opened through your GitLab MCP; this check cannot see it', 'make sure a GitLab MCP with create_merge_request or save_merge_request (the official GitLab server) works in Claude Code (no glab needed)');
   }
   // What a run loads (lean.js): only the listed MCP servers, or everything.
   if (Array.isArray(cfg.run.mcp_servers)) {
