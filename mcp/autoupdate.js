@@ -14,7 +14,9 @@
  *   CONVEYOR2_UPDATE_REPO       override the git URL
  *
  * State lives in ~/.conveyor2/update.json. At startup the server also records
- * `runner` (its node and this script's path), so the panel knows what to run.
+ * `runner` (its node and this script's path), so the panel knows what to run,
+ * and `installed_version` (package.json's version), which the panel shows
+ * instead of the commit hash.
  *
  *   node autoupdate.js check     check now, ignoring the throttle; prints the status
  *   node autoupdate.js install   start the installer for the newest main; prints the result
@@ -35,6 +37,12 @@ const read = () => { try { return JSON.parse(fs.readFileSync(STATE_FILE(), 'utf8
 function write(patch) {
   fs.mkdirSync(path.dirname(STATE_FILE()), { recursive: true });
   fs.writeFileSync(STATE_FILE(), JSON.stringify({ ...read(), ...patch }, null, 2));
+}
+
+/* This copy's package.json version, read from disk (not require's cache), so after
+ * an install it is the new copy's. Null when it can't be read. */
+function ownVersion(pkgDir = path.resolve(__dirname, '..')) {
+  try { const v = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8')).version; return typeof v === 'string' && v ? v : null; } catch { return null; }
 }
 
 function remoteSha(url = URL) {
@@ -70,7 +78,7 @@ function decide({ state, remote, now, runActive }) {
 
 /* At server start: note what this process loaded and how to run this script, then check (throttled). */
 function onServerStart() {
-  try { write({ loaded_at: Date.now(), loaded_sha: read().installed_sha || null, runner: { node: process.execPath, script: __filename } }); } catch { }
+  try { write({ loaded_at: Date.now(), loaded_sha: read().installed_sha || null, installed_version: ownVersion(), runner: { node: process.execPath, script: __filename } }); } catch { }
   return check();
 }
 
@@ -148,15 +156,16 @@ function install(sha, url) {
   if (r.status === 0) {
     // The new package's panel: setup.js is read from disk only now, so this is the new copy.
     try { require('./setup').setupPanel({}); } catch { }
-    write({ installed_sha: sha, available_sha: sha, installing_at: null, updated_at: Date.now() });
-    try { require('./notify').show({ title: 'Conveyor updated', body: `Installed ${sha.slice(0, 7)}. Restart Claude to load it.`, url: null }); } catch { }
+    const version = ownVersion();
+    write({ installed_sha: sha, installed_version: version, available_sha: sha, installing_at: null, updated_at: Date.now() });
+    try { require('./notify').show({ title: 'Conveyor updated', body: `Installed ${version ? `v${version}` : sha.slice(0, 7)}. Restart Claude to load it.`, url: null }); } catch { }
   } else {
     const why = String(r.error ? r.error.message : (r.stderr || r.stdout || `npm exited ${r.status}`)).trim().split(/\r?\n/).slice(-3).join(' ');
     write({ installing_at: null, last_error: `Install failed: ${why}`.slice(0, 500), last_error_at: Date.now() });
   }
 }
 
-module.exports = { check, decide, status, installPrefix, remoteSha, onServerStart, startInstall, read, LOCK_MS };
+module.exports = { check, decide, status, installPrefix, ownVersion, remoteSha, onServerStart, startInstall, read, LOCK_MS };
 
 if (require.main === module) {
   const cmd = process.argv[2];

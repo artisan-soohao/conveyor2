@@ -74,6 +74,18 @@ console.log('\nautoupdate: server start');
   check(s.loaded_sha === B && au.status(s, Date.now()) === 'current', 'after the restart: the prompt clears', JSON.stringify(s));
 }
 
+console.log('\nautoupdate: version shown in the panel');
+{
+  const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../package.json'), 'utf8'));
+  check(au.ownVersion() === pkg.version, 'ownVersion reads this copy\'s package.json', au.ownVersion());
+  check(au.read().installed_version === pkg.version, 'server start records installed_version', JSON.stringify(au.read().installed_version));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'conveyor-pkg-'));
+  check(au.ownVersion(dir) === null, 'no package.json: null');
+  fs.writeFileSync(path.join(dir, 'package.json'), '{"version":"9.1.0"}');
+  check(au.ownVersion(dir) === '9.1.0', 'read from disk each time (a fresh install is seen)');
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
 console.log('\nautoupdate: install prefix (update replaces the copy Claude loads)');
 check(au.installPrefix('C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@artisan\\conveyor2-mcp', 'win32') === 'C:\\Users\\u\\AppData\\Roaming\\npm', 'windows global install: its own prefix, not the current npm\'s');
 check(au.installPrefix('/usr/local/lib/node_modules/@artisan/conveyor2-mcp', 'linux') === '/usr/local', 'posix global install: prefix above lib');
