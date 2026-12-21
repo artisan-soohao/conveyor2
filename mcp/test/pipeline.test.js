@@ -99,7 +99,7 @@ async function runPipeline(s, scripts, opts = {}) {
     check(j.checkpoints.GOALS && j.stage === 'REVIEW' && j.handoff && j.handoff.at === 'REVIEW', 'GOALS recorded, stage REVIEW, handoff noted', j);
     check(J({ CONVEYOR2_PIPELINE: '1' }, 'set', 'stage', 'SUITE').status === 5, 'a resumed session entering SUITE hands over too');
     check(J({ CONVEYOR2_PIPELINE: '1', CONVEYOR2_PIPELINE_RUNNER: '1' }, 'set', 'stage', 'REVIEW').status === 0, 'the runner itself is never handed over');
-    check(J({ CONVEYOR2_PIPELINE: '1' }, 'set', 'stage', 'NEEDS_HELP').status === 0, 'other stages are not affected');
+    check(J({ CONVEYOR2_PIPELINE: '1' }, 'set', 'stage', 'OPEN_ITEMS').status === 0, 'other stages are not affected');
   }
 
   // ---------- block → test author → pass → suite green ----------

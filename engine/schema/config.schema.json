@@ -106,7 +106,9 @@
             "target": { "type": "string", "description": "The only branch a PR may be opened into. Defaults to base." },
             "reviewers": { "type": "array", "items": { "type": "string" } },
             "draft": { "type": "boolean", "default": true,
-              "description": "Open every PR as a draft (default). false: a run with every goal proven and a green suite opens it ready for review; one with open items is still a draft." }
+              "description": "Open every PR as a draft (default). false: a run with every goal proven and a green suite opens it ready for review; one with open items is still a draft." },
+            "open_items_label": { "type": ["string", "null"], "default": "open-items",
+              "description": "Label put on a PR that has open items (anything unproven, a red suite, or review not run), so they can be filtered for in the PR list. null: no label." }
           }
         }
       }

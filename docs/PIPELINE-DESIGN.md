@@ -83,12 +83,12 @@ call starts with a small context.
 | CLASSIFY | code `classify.js`; exit 3 → Claude `conveyor-classify` | ticket.txt | `classify.json`; `neither` → comment + `needs_detail` |
 | CLAIM | code `slots.js claim` | branch | `NO_FREE_SLOT` → `blocked`; other → `env_failed`; `adopted_work` with `committed:false` → code commits it |
 | PLAN | Claude planner → Claude plan-reviewer → (not aligned) planner ×1 | ticket, slot, decisions | `plan.json`; abstain → comment + `plan_rejected`; `gated` → `waiting_plan_approval` |
-| IMPLEMENT | code `batches.js` loop; Claude implementer per group; code commits | plan.json, group files | `escalate` → re-run PLAN once, then IMPLEMENT; `blocked`/`needs_env` → no code ? `blocked` : NEEDS_HELP |
+| IMPLEMENT | code `batches.js` loop; Claude implementer per group; code commits | plan.json, group files | `escalate` → re-run PLAN once, then IMPLEMENT; `blocked`/`needs_env` → no code ? `blocked` : OPEN_ITEMS |
 | TESTS | Claude test-author; code commits | plan, diff | `uncovered[]`, `red_green` |
 | GOALS | Claude (small model) → code `engine.js goals` | classify AC, plan | `goals.json`, `review.start_sha` |
 | REVIEW | code loop around `engine.js run` | budget | see §5 |
-| SUITE | code: run test cmd, `classify-red.js` | | `infra` → NEEDS_HELP; `assertion` → REVIEW (−1 budget); green + all proven + no uncovered → SHIP |
-| NEEDS_HELP | code | | sets `draft=true`, goes to SHIP |
+| SUITE | code: run test cmd, `classify-red.js` | | `infra` → OPEN_ITEMS; `assertion` → REVIEW (−1 budget); green + all proven + no uncovered → SHIP |
+| OPEN_ITEMS | code | | sets `draft=true` and the open-items label, goes to SHIP |
 | SHIP | code: squash, push (`--force-with-lease` if remote exists), PR via `gh` / GitLab API, `pr-sections.js`, tracker comment/transition | | `pr_opened` / `needs_help` |
 
 The decisions from every Claude call (`decisions[]` in its schema) are appended
@@ -281,7 +281,7 @@ the remote" without relying on the model.
 2. **REVIEW + SUITE in code.** Biggest context win; routing is purely rules.
    The skill stops at GOALS and hands off. Ship §5a with it: targeted tests,
    base check and stop-at-first-failure first, then audit cache, models and per-item diff.
-3. **SHIP + NEEDS_HELP in code.** Removes push/PR/label logic from the prompt;
+3. **SHIP + OPEN_ITEMS in code.** Removes push/PR/label logic from the prompt;
    GitLab via API token or a single narrow Claude call that only creates the MR.
 4. **PREFLIGHT, TASK, CLASSIFY, CLAIM in code.**
 5. **PLAN, IMPLEMENT, TESTS, GOALS as separate calls.** Delete `SKILL.md`'s

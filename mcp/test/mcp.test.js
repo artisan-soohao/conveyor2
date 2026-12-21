@@ -207,6 +207,10 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     const base = { scm: { base: 'main', provider: 'github' }, stages: { test: { command: 'x' } } };
     check(cfgm.problems(cfgm.withDefaults({ ...base, run: { tools: 'some' } }, repo)).some(x => /run\.tools/.test(x)) &&
       !cfgm.problems(cfgm.withDefaults({ ...base, run: { tools: 'all' } }, repo)).some(x => /run\.tools/.test(x)), "run.tools must be a list or 'all'");
+    check(cfgm.withDefaults(base, repo).scm.pr.open_items_label === 'open-items' &&
+      cfgm.withDefaults({ ...base, scm: { ...base.scm, pr: { open_items_label: null } } }, repo).scm.pr.open_items_label === null &&
+      !cfgm.problems(cfgm.withDefaults({ ...base, scm: { ...base.scm, pr: { open_items_label: null } } }, repo)).some(x => /open_items_label/.test(x)),
+      'scm.pr.open_items_label defaults to open-items; null turns it off and is valid');
   }
 
   console.log('\nrunner.pipeline: REVIEW and SUITE in code, then a SHIP session');

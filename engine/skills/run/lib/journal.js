@@ -292,7 +292,7 @@ switch (cmd) {
     // The finished stage is recorded either way, so a resume continues from it; but no further.
     { const s = stoppedNow(); if (s) haltForStop(s, null, { checkpointed: stage }); }
     // A finished stage moves the run into the next one, so `set stage` is only for jumps
-    // (PLAN_GATE, NEEDS_HELP, going back to a stage).
+    // (PLAN_GATE, OPEN_ITEMS, going back to a stage).
     const nextStage = resume.STAGES[resume.STAGES.indexOf(stage) + 1] || null;
     if (nextStage) { j.stage = nextStage; writeEphemeral(j); }
     if (nextStage) handoffIfPipeline(nextStage, { checkpointed: stage });
