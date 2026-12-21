@@ -131,13 +131,21 @@ function checkCommit(input) {
 
 // ---------------------------------------------------------------- MCP tools
 
-/* MCP git tools write to the remote without invoking git, so they are covered here. */
+/* MCP git tools write to the remote without invoking git, so they are covered here.
+ * Names cover the community GitLab MCP (create_merge_request, push_files, ...) and
+ * GitLab's official one (save_merge_request, add_branch, add_commit, apply_suggestion,
+ * accept_merge_request). The official save_merge_request creates an MR when
+ * merge_request_iid is absent and updates one when it is given. */
 function checkMcpWrite(input) {
   const name = String(input.tool_name || '');
+  const ti = input.tool_input || {};
   const isMerge = /(merge_merge_request|merge_pull_request|accept_merge_request|enable_auto_merge|set_auto_merge)/i.test(name);
-  const isRemoteWrite = /(push_files|create_or_update_file|create_branch|delete_file|delete_branch)/i.test(name);
-  const isPr = /(create_merge_request|create_pull_request)/i.test(name);
-  if (TRACKER_WRITE.test(name) || isPr || isRemoteWrite || isMerge) denyStopped(name);
+  const isRemoteWrite = /(push_files|create_or_update_file|create_branch|delete_file|delete_branch|add_branch|add_commit|apply_suggestion)/i.test(name);
+  const isSave = /save_merge_request/i.test(name);
+  const isMrUpdate = isSave && ti.merge_request_iid != null && ti.merge_request_iid !== '';
+  const isPr = /(create_merge_request|create_pull_request)/i.test(name) || (isSave && !isMrUpdate);
+  if (TRACKER_WRITE.test(name) || isPr || isMrUpdate || isRemoteWrite || isMerge) denyStopped(name);
+  if (isMrUpdate) checkMrUpdate(name, ti);
   if (!isMerge && !isRemoteWrite && !isPr) allow();
 
   const j = journal(), c = config();
@@ -148,13 +156,23 @@ function checkMcpWrite(input) {
 
   const mode = (c.autonomy && c.autonomy.pr) || 'auto';
   if (mode !== 'auto' && !(j.gates && j.gates.pr === 'approved')) deny('PR gate not satisfied (autonomy.pr is gated).');
-  const ti = input.tool_input || {};
   const target = ti.target_branch || ti.base || '';
   const allowed = (c.scm && c.scm.pr && c.scm.pr.target) || '';
   if (!target || target !== allowed) deny(`a PR must target "${allowed}" (got "${target || 'none'}").`);
   const source = ti.source_branch || ti.head || '';
   const branch = j.workspace && j.workspace.branch;
   if (source && branch && source !== branch) deny(`a PR must come from this run's branch "${branch}" (got "${source}").`);
+  allow();
+}
+
+/* Updating an existing MR (official save_merge_request with merge_request_iid), as a
+ * resumed run does. Allowed in a tracked run, but it may not retarget the MR. */
+function checkMrUpdate(name, ti) {
+  const j = journal(), c = config();
+  if (!j || !c) deny(`${name} outside a tracked run`);
+  if (!j.guardrails_verified) deny(`no guardrail attestation this run; refusing ${name}`);
+  const allowed = (c.scm && c.scm.pr && c.scm.pr.target) || '';
+  if (ti.target_branch && ti.target_branch !== allowed) deny(`a PR must target "${allowed}" (got "${ti.target_branch}").`);
   allow();
 }
 

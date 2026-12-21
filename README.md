@@ -17,7 +17,9 @@ Why it works the way it does: [DECISIONS.md](DECISIONS.md). How it works inside:
   Atlassian's remote MCP works on either endpoint: `https://mcp.atlassian.com/v2/mcp` or the
   older `/v1/mcp` (Atlassian removes V1 on 2027-03-01). Nothing in Conveyor's config changes.
 - **To open PRs/MRs:** for GitHub, `gh` signed in (`gh auth login`). For GitLab, a GitLab MCP
-  server with `create_merge_request`, also in user scope (no `glab` needed).
+  server in user scope (no `glab` needed): GitLab's official MCP server
+  (`claude mcp add -s user --transport http GitLab https://gitlab.com/api/v4/mcp`, then
+  `/mcp` in `claude` once to sign in) or a community one with `create_merge_request`.
 - Read access to the private repo `artisan-soohao/conveyor2`.
 
 Cowork (Claude Desktop's isolated VM) is not supported: it can't reach your repos.
