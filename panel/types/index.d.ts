@@ -12,7 +12,10 @@ export type RunView = {
   finishedAt: string | null
   outcome: string | null
   summary: string | null
+  /** this run's PR, or the newest one an earlier finished run of the same ticket opened */
   prUrl: string | null
+  /** finished runs of this ticket folded into this row, itself included */
+  tries: number
   slot: string | null
   /** last lines of claude.log, oldest first */
   log: string[]

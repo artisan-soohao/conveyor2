@@ -12,6 +12,15 @@
 - **The panel shows `OPEN_ITEMS` (and an old journal's `NEEDS_HELP`) under the MR step** instead of
   as an unknown step.
 
+## Unreleased: the panel's Recent list is grouped, with a button to open the PR
+
+- **An Open PR / Open MR button** on each recent run that has one opens it in the default browser.
+  The bare URL is now a short link (`PR #12`, `MR !12`).
+- **Recent is grouped** into Pull requests and No pull request. Each run shows its project, how long
+  ago it finished and its outcome in words (`Needs help`, not `needs_help`).
+- **One row per ticket.** Retries fold into the newest finished run (`3 tries`), so they no longer
+  push other tickets out of the five rows. A PR an earlier try opened stays on the row.
+
 ## Unreleased: every run's ticket is labelled, not only scheduled ones
 
 - **A run you start yourself is labelled too.** `conveyor-running` when it starts, then

@@ -1,7 +1,8 @@
 import { atom, read, update } from 'claude-code'
 /* Read-only for runs: this pane displays them and never approves, stops or changes one.
- * Its actions are Conveyor's own update (the Update button) and the Review switch, which
- * writes ~/.conveyor2/settings.json; every run re-reads it before each review round. */
+ * Its actions are Conveyor's own update (the Update button), the Review switch, which
+ * writes ~/.conveyor2/settings.json (every run re-reads it before each review round), and
+ * Open PR / Open MR, which opens a finished run's pull request in the default browser. */
 import type { Register } from 'claude-code'
 
 import type { Expanded, RunView, SlotView, UpdateView } from '../types'
@@ -154,6 +155,44 @@ export const ageText = (fromIso: string, toMs: number): string => {
   return `${Math.floor(h / 24)} d`
 }
 
+/* A finished run's outcome in words. */
+const OUTCOME_LABEL: Record<string, string> = {
+  pr_opened: 'PR opened',
+  needs_help: 'Needs help',
+  env_failed: 'Setup failed',
+  usage_limit: 'Usage limit',
+  plan_approved: 'Plan approved',
+}
+export const outcomeLabel = (status: string): string =>
+  OUTCOME_LABEL[status] || (status.charAt(0).toUpperCase() + status.slice(1)).replace(/_/g, ' ')
+
+/* What a PR link is called: GitLab says MR !12, GitHub PR #12. */
+export const prName = (url: string): { kind: 'MR' | 'PR'; ref: string } => {
+  const mr = /\/merge_requests\/(\d+)/.exec(url)
+  if (mr) return { kind: 'MR', ref: `MR !${mr[1]}` }
+  const pr = /\/pull\/(\d+)/.exec(url)
+  return { kind: 'PR', ref: pr ? `PR #${pr[1]}` : 'PR' }
+}
+
+/* The command that opens a web page in the default browser; null for anything but an http(s) URL.
+ * No shell is involved (`cmd /c start` would act on an & in the URL). */
+export const browserCommand = (url: string, platform: string | undefined): string[] | null => {
+  if (!/^https?:\/\/[^\s"]+$/i.test(url)) return null
+  if (platform === 'windows' || platform === 'wsl') return ['rundll32.exe', 'url.dll,FileProtocolHandler', url]
+  return [platform === 'macos' ? 'open' : 'xdg-open', url]
+}
+
+async function openInBrowser($: any, url: string) {
+  try {
+    const cmd = browserCommand(url, (await $.session.info()).platform)
+    if (!cmd) throw new Error('not a web link')
+    const r = await $.process.run(cmd, { timeoutMs: 15000 })
+    if (r.exitCode !== 0) throw new Error((r.stderr || `exit ${r.exitCode}`).trim())
+  } catch (err: any) {
+    $.ui.toast(`Could not open ${url}: ${String((err && err.message) || err).slice(0, 200)}`)
+  }
+}
+
 /* Last complete lines of a log chunk read from somewhere inside the file. */
 export const tailLines = (chunk: string, isFromStart: boolean, keep: number): string[] => {
   const lines = chunk.split(/\r?\n/)
@@ -221,9 +260,19 @@ async function scan($: any): Promise<RunView[]> {
 
   const out: RunView[] = []
   let finishedShown = 0
+  // A ticket's newest finished run; its older ones only add to `tries`.
+  const newest = new Map<string, RunView>()
   const stopCache = new Map<string, boolean>()
   for (const { dir, run } of found) {
     const active = run.state === 'running' || run.state === 'starting'
+    const ticket = `${run.repo || ''}|${run.key || run.id}`
+    const later = newest.get(ticket)
+    // A plan still waiting for approval keeps its own card.
+    if (!active && later && run.outcome && (run.outcome.status !== 'waiting_plan_approval' || resumed.has(run.id))) {
+      later.tries++
+      later.prUrl = later.prUrl || run.outcome.pr_url || null
+      continue
+    }
     if (!active && finishedShown >= SHOWN_RECENT) continue
     if (!active) finishedShown++
     const journal = (await readJson($, `${dir}/journal.json`)) || {}
@@ -234,7 +283,7 @@ async function scan($: any): Promise<RunView[]> {
     const waiting = outcome && outcome.status === 'waiting_plan_approval'
     const repo = String(run.repo || '')
     if (!stopCache.has(repo)) stopCache.set(repo, repo ? await $.fs.exists(`${sep(repo)}/.conveyor/STOP`).catch(() => false) : false)
-    out.push({
+    const view: RunView = {
       id: run.id,
       key: run.key || run.id,
       text: run.text || null,
@@ -247,11 +296,14 @@ async function scan($: any): Promise<RunView[]> {
       outcome: outcome ? outcome.status || null : null,
       summary: outcome ? outcome.summary || null : null,
       prUrl: outcome ? outcome.pr_url || null : null,
+      tries: 1,
       slot: run.slot || (journal.workspace && journal.workspace.slot) || null,
       log: active || waiting ? await readTail($, `${dir}/claude.log`) : [],
       plan: waiting ? planText(journal.plan) : null,
       isStopped: stopCache.get(repo) || false,
-    })
+    }
+    out.push(view)
+    if (!active && !waiting && !later) newest.set(ticket, view)
   }
   return out
 }
@@ -517,7 +569,7 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button } = $.ui.resolve(e)
+    const { Box, Text, Button, Link } = $.ui.resolve(e)
     const runs = await read($, runsAtom)
     const slots = await read($, slotsAtom)
     const expanded = await read($, expandedAtom)
@@ -609,6 +661,35 @@ export const register: Register = on => {
     }
 
 
+    const recentRow = (r: RunView) => {
+      const status = r.outcome || r.state
+      const pr = r.prUrl ? prName(r.prUrl) : null
+      const age = ageText(r.finishedAt || r.startedAt, now)
+      const isBad = r.state === 'interrupted' || /failed|help|rejected|blocked/.test(status)
+      return (
+        <Box key={`recent-${r.id}`} flexDirection="column" paddingX={1} borderStyle="round" borderDimColor>
+          <Box flexDirection="row" justifyContent="space-between" gap={1}>
+            <Text bold wrap="truncate-end">{r.key}{r.text ? ` · ${r.text.slice(0, 40)}` : ''}</Text>
+            <Text size="caption" color={status === 'pr_opened' ? 'success' : isBad ? 'error' : undefined}>{outcomeLabel(status)}</Text>
+          </Box>
+          <Text dimColor size="caption" wrap="truncate-end">
+            {[fwd(sep(r.repo)).split('/').pop(), age && `${age} ago`, r.tries > 1 && `${r.tries} tries`].filter(Boolean).join(' · ')}
+          </Text>
+          {r.summary && <Text dimColor size="caption" wrap="truncate-end">{r.summary}</Text>}
+          {r.prUrl && pr && (
+            <Box flexDirection="row" justifyContent="space-between" gap={1}>
+              <Text size="caption"><Link href={r.prUrl}>{pr.ref}</Link></Text>
+              <Button key={`open-pr-${r.id}`} label={`Open ${pr.kind}`} onPress={() => openInBrowser($, r.prUrl!)} />
+            </Box>
+          )}
+        </Box>
+      )
+    }
+    const recentGroups = [
+      { title: 'Pull requests', rows: recent.filter(r => r.prUrl) },
+      { title: 'No pull request', rows: recent.filter(r => !r.prUrl) },
+    ].filter(g => g.rows.length > 0)
+
     const reviewIsOn = await read($, reviewAtom)
     const upd = await read($, updateAtom)
     const busy = await read($, updateBusyAtom)
@@ -685,18 +766,12 @@ export const register: Register = on => {
         {slotsBlock}
         {[...waiting, ...active].map(card)}
         {recent.length > 0 && (
-          <Box flexDirection="column" gap={0}>
-            <Text dimColor size="caption">Recent</Text>
-            {recent.map(r => (
-              <Box key={`recent-${r.id}`} flexDirection="column">
-                <Box flexDirection="row" justifyContent="space-between">
-                  <Text size="caption">{r.key} <Text dimColor>· {(r.finishedAt || r.startedAt).slice(11, 16)} UTC</Text></Text>
-                  <Text size="caption" color={r.outcome === 'pr_opened' ? 'success' : r.state === 'interrupted' || /failed|help|rejected|blocked/.test(r.outcome || '') ? 'error' : undefined}>
-                    {r.outcome || r.state}
-                  </Text>
-                </Box>
-                {r.summary && <Text dimColor size="caption" wrap="truncate-end">{r.summary}</Text>}
-                {r.prUrl && <Text size="caption" color="suggestion">{r.prUrl}</Text>}
+          <Box flexDirection="column" gap={1}>
+            <Text bold>Recent</Text>
+            {recentGroups.map(g => (
+              <Box key={`recent-group-${g.title}`} flexDirection="column">
+                <Text dimColor size="caption">{g.title} · {g.rows.length}</Text>
+                {g.rows.map(recentRow)}
               </Box>
             ))}
           </Box>
