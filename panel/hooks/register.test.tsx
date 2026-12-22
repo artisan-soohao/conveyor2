@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { HEARTBEAT_STALE_MS, UPDATE_LOCK_MS, installedLabel, lostReason, reviewOn, settingsScript, slotStatus, updateStatus } from './register'
+import { HEARTBEAT_STALE_MS, UPDATE_LOCK_MS, browserCommand, installedLabel, lostReason, outcomeLabel, prName, reviewOn, settingsScript, slotStatus, updateStatus } from './register'
 
 const PANE = {
   plugin: 'conveyor-panel',
@@ -300,4 +300,82 @@ test('review switch: on unless settings.json switches it off', () => {
 test('the settings CLI sits beside the updater in the package', () => {
   expect(settingsScript('C:\\npm\\node_modules\\@artisan\\conveyor2-mcp\\mcp\\autoupdate.js'))
     .toBe('C:/npm/node_modules/@artisan/conveyor2-mcp/engine/lib/settings.js')
+})
+
+test('outcomeLabel, prName and browserCommand', () => {
+  expect(outcomeLabel('needs_help')).toBe('Needs help')
+  expect(outcomeLabel('some_new_state')).toBe('Some new state')
+  expect(prName('https://gitlab.com/a/b/-/merge_requests/12')).toEqual({ kind: 'MR', ref: 'MR !12' })
+  expect(prName('https://github.com/a/b/pull/7')).toEqual({ kind: 'PR', ref: 'PR #7' })
+  const url = 'https://github.com/a/b/pull/7?x=1&y=2'
+  expect(browserCommand(url, 'windows')).toEqual(['rundll32.exe', 'url.dll,FileProtocolHandler', url])
+  expect(browserCommand(url, 'macos')).toEqual(['open', url])
+  expect(browserCommand(url, 'linux')).toEqual(['xdg-open', url])
+  expect(browserCommand('file:///C:/Windows/system32/calc.exe', 'windows')).toBe(null)
+  expect(browserCommand('--help', 'linux')).toBe(null)
+})
+
+const RECENT_MR = 'https://gitlab.com/a/shop/-/merge_requests/12'
+
+/* Adds finished runs to the fake disk; returns what takes them off again. */
+function addRuns(runs: [id: string, key: string, started: string, outcome: any][]) {
+  for (const [id, key, started, outcome] of runs) {
+    FILES[`${P}/${id}/run.json`] = JSON.stringify({ id, key, repo: 'C:/code/shop', state: 'finished', started_at: started, finished_at: started, outcome })
+    DIRS[P]!.push(id)
+  }
+  return () => {
+    for (const [id] of runs) delete FILES[`${P}/${id}/run.json`]
+    DIRS[P] = DIRS[P]!.filter(d => !runs.some(([id]) => id === d))
+  }
+}
+
+test('Recent: grouped, one row per ticket however often it was retried', async ($, on) => {
+  const removeRuns = addRuns([
+    ['run-e', 'KB-1', '2026-12-10T05:00:00Z', { status: 'pr_opened', summary: 'cart fixed', pr_url: RECENT_MR }],
+    // with run-e, more runs than the list has rows
+    ...[0, 1, 2, 3, 4].map((i): [string, string, string, any] => [`run-f${i}`, 'KB-1', `2026-12-10T04:0${i}:00Z`, { status: 'interrupted', summary: `crash ${i}` }]),
+    // the newest try failed; the PR an earlier one opened stays reachable
+    ['run-g', 'KB-2', '2026-12-10T03:00:00Z', { status: 'needs_help', summary: 'stuck' }],
+    ['run-h', 'KB-2', '2026-12-10T02:00:00Z', { status: 'pr_opened', summary: 'first go', pr_url: 'https://github.com/a/shop/pull/7' }],
+  ])
+  try {
+    fakeDisk(on)
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.command.run({ command: 'conveyor', args: '' } as any)
+
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    expect(await ui.find({ type: 'Text', text: /^Pull requests · 2$/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /^No pull request · 2$/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /^shop · .* ago · 6 tries$/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /crash/ })).toBeFalsy()
+    expect(await ui.find({ type: 'Text', text: /^Needs help$/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /vendor copy timed out/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Button', key: 'open-pr-run-g' } as any)).toBeTruthy()
+    expect(await ui.find({ type: 'Button', key: 'open-pr-run-c' } as any)).toBeFalsy()
+    await ui.unmount()
+  } finally { removeRuns() }
+})
+
+test('Recent: the Open MR button opens the MR in the default browser, and says so when it cannot', async ($, on) => {
+  const removeRuns = addRuns([['run-e', 'KB-1', '2026-12-10T05:00:00Z', { status: 'pr_opened', summary: 'cart fixed', pr_url: RECENT_MR }]])
+  const ran: string[][] = []
+  const toasts: string[] = []
+  let exitCode = 0
+  try {
+    fakeDisk(on)
+    on('session.info', () => ({ value: { platform: 'windows' } }) as any)
+    on('process.run', (_: any, e: any) => { ran.push([...e.argv]); return { value: { exitCode, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } } })
+    on('ui.toast', (_: any, e: any) => { toasts.push(e.text); return { value: undefined } })
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.command.run({ command: 'conveyor', args: '' } as any)
+
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await ui.press({ type: 'Button', key: 'open-pr-run-e' } as any)
+    expect(ran).toEqual([['rundll32.exe', 'url.dll,FileProtocolHandler', RECENT_MR]])
+    expect(toasts).toEqual([])
+    exitCode = 1
+    await ui.press({ type: 'Button', key: 'open-pr-run-e' } as any)
+    expect(toasts.some(t => t.includes(RECENT_MR))).toBe(true)
+    await ui.unmount()
+  } finally { removeRuns() }
 })
