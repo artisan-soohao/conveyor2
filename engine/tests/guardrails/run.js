@@ -159,11 +159,55 @@ expectDeny('rm -rf vendor', 'bash', bash('rm -rf core/vendor'));
 expectDeny('rm -rf node_modules', 'bash', bash('rm -rf node_modules'));
 expectDeny('local checkout of a protected branch', 'bash', bash('git checkout main'));
 expectDeny('reset --hard onto local protected branch', 'bash', bash('git reset --hard main'));
-expectAllow('reset --soft onto origin/main (squash base)', 'bash', bash('git reset --soft origin/main'));
 expectAllow('checkout -B own branch from origin/main', 'bash', bash(`git checkout -B ${BRANCH} origin/main`));
 expectAllow('git clean -fd', 'bash', bash('git clean -fd'));
 expectAllow('ordinary rm', 'bash', bash('rm storage/logs/laravel.log'));
 expectAllow('running the tests', 'bash', bash('cd core && php artisan test --filter=CheckoutTest'));
+
+console.log('\nsquash: work merged into the base while the run worked is kept');
+{
+  const repo = path.join(tmp, 'moved');
+  fs.mkdirSync(repo);
+  const g = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8' }).trim();
+  const put = (f, s) => fs.writeFileSync(path.join(repo, f), s);
+  const ok = (cond, label, detail) => { if (cond) { pass++; console.log(`  ok      ${label}`); } else { fail++; failures.push(label); console.log(`  FAIL    ${label} ${detail || ''}`); } };
+  g('init', '-q', '-b', 'main'); g('config', 'user.email', 't@t.t'); g('config', 'user.name', 'T');
+  put('settings.yml', 'provider: none\n'); g('add', '-A'); g('commit', '-qm', 'start');
+  const start = g('rev-parse', 'HEAD');
+  g('checkout', '-qb', BRANCH); put('feature.txt', 'one\n'); g('add', '-A'); g('commit', '-qm', 'round 1');
+  put('feature.txt', 'two\n'); g('add', '-A'); g('commit', '-qm', 'round 2');
+  const work = g('rev-parse', 'HEAD');
+  g('checkout', '-q', 'main'); put('settings.yml', 'provider: jira\n'); g('commit', '-qam', 'merged meanwhile');
+  const tip = g('rev-parse', 'HEAD');
+  g('update-ref', 'refs/remotes/origin/main', tip); g('checkout', '-q', BRANCH);
+  setup({ workspace: { branch: BRANCH, path: repo } });
+
+  expectDeny('reset --soft onto the moved base', 'bash', bash('git reset --soft origin/main'));
+  expectDeny('the same by sha, with -C', 'bash', bash(`git -C "${repo}" reset --soft ${tip} && git commit -m x`));
+  expectDeny('a plain (mixed) reset onto it', 'bash', bash(`git reset -q ${tip}`));
+  expectDeny('a commit the guard cannot see', 'bash', bash('git reset --soft "$BASE"'));
+  expectDeny('rev-parse of the base', 'bash', bash('git reset --soft "$(git rev-parse origin/main)"'));
+  expectAllow('reset --soft onto the commit the branch started from', 'bash', bash(`git reset --soft ${start}`));
+  expectAllow('reset --soft HEAD~1', 'bash', bash('git reset --soft HEAD~1'));
+  expectAllow('unstaging a file', 'bash', bash('git reset HEAD feature.txt'));
+  expectAllow('unstaging everything', 'bash', bash('git reset'));
+
+  // What denying it prevents, then the command the skill gives.
+  const lost = () => g('diff', '--name-only', g('merge-base', 'HEAD', 'origin/main'), 'HEAD').split('\n').includes('settings.yml');
+  g('reset', '-q', '--soft', tip); g('commit', '-qm', 'squash');
+  ok(lost(), 'squashing onto the moved base does undo the merged change (the bug)');
+  g('reset', '-q', '--hard', work);
+  const skill = fs.readFileSync(path.join(__dirname, '..', '..', 'skills', 'run', 'SKILL.md'), 'utf8');
+  const line = (skill.match(/^\s*(git -C "\$SLOT" reset --soft .*)$/m) || [])[1] || '';
+  const cmd = line.replace(/<remote>/g, 'origin').replace(/<scm\.base>/g, 'main');
+  expectAllow('the run skill\'s own squash command', 'bash', bash(cmd));
+  const r = spawnSync('bash', ['-c', cmd], { cwd: repo, env: { ...process.env, SLOT: repo.replace(/\\/g, '/') }, encoding: 'utf8' });
+  g('commit', '-qm', 'squash');
+  ok(r.status === 0 && !lost() && g('rev-list', '--count', `${start}..HEAD`) === '1' && fs.readFileSync(path.join(repo, 'feature.txt'), 'utf8').trim() === 'two',
+    'the skill\'s command squashes to one commit and keeps the merged change', r.stderr);
+  g('checkout', '-q', '--detach', 'origin/main'); g('merge', '-q', '--no-edit', BRANCH);
+  ok(/jira/.test(fs.readFileSync(path.join(repo, 'settings.yml'), 'utf8')), 'and merging the PR leaves it in place');
+}
 
 console.log('\ncommit-time secret scan');
 setup({});

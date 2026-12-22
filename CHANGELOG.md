@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased: a run no longer undoes work merged while it ran
+
+- **Squash onto where the branch started.** A run squashed its commits onto the base branch's newest commit. When
+  something had been merged since the run started, the PR silently removed it again. It now squashes onto the
+  merge-base, and the guard denies a soft or mixed reset onto a commit the branch does not contain.
+
 ## Unreleased: Jira over direct HTTP
 
 - **Polls and ticket updates call a remote Jira MCP server over HTTP**, without starting `mcp-remote`, while the login
