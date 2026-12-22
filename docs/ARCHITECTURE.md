@@ -49,7 +49,8 @@ State lives under `~/.conveyor2/`: `runs/<project>/<run-id>/` (one folder per ru
    runs `ticket-direct.js end`, frees the slot if the work is safe, records the final state and
    sends a desktop notification.
 
-**Outcomes:** `pr_opened`; `needs_help` (a draft PR titled "[needs help]"); `needs_detail`,
+**Outcomes:** `pr_opened` (a PR with open items is a draft labelled `open-items`, reached through
+the `OPEN_ITEMS` stage); `needs_help` (code but no PR: the push or the PR tool failed); `needs_detail`,
 `plan_rejected`, `env_failed` or `blocked` (stopped before any code); `interrupted` (resumable).
 
 **Scheduled runs** never wait for a human. The plan is posted to the ticket as a record, open

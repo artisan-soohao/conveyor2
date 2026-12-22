@@ -84,8 +84,8 @@ console.log('\njournal.js checkpoint moves the run into the next stage');
   seq.forEach((s, i) => { const c = r.J('checkpoint', s, '{}'); check(c.status === 0 && r.read().stage === expect[i], `checkpoint ${s} -> ${expect[i]}`, c.stderr + r.read().stage); });
   const c = r.J('checkpoint', 'SHIP', '{}');
   check(c.status === 0 && r.read().stage === 'SHIP' && JSON.parse(c.stdout).next_stage === null, 'checkpoint SHIP leaves the stage alone');
-  r.J('set', 'stage', 'NEEDS_HELP');
-  check(r.read().stage === 'NEEDS_HELP', 'set stage still jumps');
+  r.J('set', 'stage', 'OPEN_ITEMS');
+  check(r.read().stage === 'OPEN_ITEMS', 'set stage still jumps');
 }
 
 fs.rmSync(tmp, { recursive: true, force: true });

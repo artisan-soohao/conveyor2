@@ -87,10 +87,11 @@ export const STEPS: { label: string; stages: string[] }[] = [
   { label: 'Build', stages: ['IMPLEMENT', 'TESTS', 'GOALS'] },
   { label: 'Review', stages: ['REVIEW'] },
   { label: 'Test', stages: ['SUITE'] },
-  { label: 'MR', stages: ['SHIP'] },
+  { label: 'MR', stages: ['OPEN_ITEMS', 'NEEDS_HELP', 'SHIP'] },
 ]
 
-/* Index of the step a stage belongs to; -1 when unknown (NEEDS_HELP and the like). */
+/* Index of the step a stage belongs to; -1 when unknown. OPEN_ITEMS (NEEDS_HELP in older
+   runs) is step 10, right before the MR is opened, so it shows under MR. */
 export const stepIndex = (stage: string | null): number =>
   stage ? STEPS.findIndex(s => s.stages.includes(stage)) : -1
 

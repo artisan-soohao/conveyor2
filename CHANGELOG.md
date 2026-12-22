@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased: the open-items stage is named OPEN_ITEMS, and its PR is labelled
+
+- **`NEEDS_HELP` stage renamed `OPEN_ITEMS`.** It is step 10: the run opens a draft PR with an Open
+  items section and ends `pr_opened`. The old name read like the `needs_help` outcome (code but no
+  PR), so a run that was about to open its PR looked stuck in `conveyor_status`. The `needs_help`
+  outcome and the `conveyor-needs-help` Jira label keep their names and meaning.
+- **A PR with open items gets the `open-items` label** (`scm.pr.open_items_label`, `null` turns it
+  off), so they can be filtered for in the GitLab MR / GitHub PR list. A PR with nothing open gets
+  none. A failure to add the label never stops the PR. Jira labels are unchanged.
+- **The panel shows `OPEN_ITEMS` (and an old journal's `NEEDS_HELP`) under the MR step** instead of
+  as an unknown step.
+
 ## Unreleased: the panel's Recent list is grouped, with a button to open the PR
 
 - **An Open PR / Open MR button** on each recent run that has one opens it in the default browser.

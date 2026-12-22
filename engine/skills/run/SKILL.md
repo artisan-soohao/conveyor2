@@ -29,7 +29,7 @@ Journal helper: `node "$E/skills/run/lib/journal.js" set <path> <json-or-string>
 **Stages move by themselves.** `journal.js checkpoint <STAGE>` records the finished stage and
 moves the run into the next one (CLASSIFY → PLAN → IMPLEMENT → TESTS → GOALS → REVIEW →
 SUITE → SHIP), so conveyor_status stays right. Use `journal.js set stage <STAGE>` only to
-jump: after the slot claim (PLAN), PLAN_GATE, NEEDS_HELP, going back to an earlier stage, or
+jump: after the slot claim (PLAN), PLAN_GATE, OPEN_ITEMS, going back to an earlier stage, or
 where a resume lands.
 
 **Agent models.** Every time you invoke one of Conveyor's agents, pass the Agent
@@ -550,7 +550,8 @@ review: step 10).
 
 ## 10. Stuck with code: a draft PR with open items
 
-First: `node "$E/skills/run/lib/journal.js" set stage NEEDS_HELP` (conveyor_status shows it).
+First: `node "$E/skills/run/lib/journal.js" set stage OPEN_ITEMS` (conveyor_status shows it).
+This stage is not the `needs_help` outcome: the run still opens its PR and ends `pr_opened`.
 Coming from step 8 or 9, check the journal's `fix_loops_used` against `max_fix_loops`.
 With budget left, every finding in the last review must have been through a fix round
 (step 8, "Every finding gets a fix round"); if not, go back and spend the round.
@@ -559,7 +560,9 @@ The work must not be lost. Do step 11 with `draft = true`, the normal title
 and the normal body, plus an **Open items** section right after "what changed
 and why": what is unproven or failing and why (each unproven goal, any red test
 with the end of `suite.out`, redacted and capped, not all of it). The What was
-proven section is in the body as usual. Outcome `pr_opened` with the PR URL and
+proven section is in the body as usual. The PR also gets the open-items label
+(`scm.pr.open_items_label`, step 11), so open items can be filtered for in the PR list.
+Outcome `pr_opened` with the PR URL and
 `"open_items": "<one line>"`: an open PR is done, and a human reviews it.
 
 ## 11. Ship: squash, push, open the PR
@@ -598,6 +601,16 @@ if one exists (its findings too). The Jira comment says the same. The outcome is
      `merge_request_iid`. If none is available in this session, record
      `needs_help` with "no GitLab MCP in this session" and the pushed branch name.
    Add `scm.pr.reviewers` if set. Write the body to a file in the run dir first.
+   **Open-items label.** When the PR has an Open items section (step 10, "Review not
+   run") and `scm.pr.open_items_label` is set (default `open-items`), put that label on
+   the PR; a PR with nothing open gets no such label. GitHub: run
+   `gh label create <label> --force --description "Conveyor: open items to check by hand"`
+   first (a missing label makes `gh pr create` fail), then pass `--label <label>`.
+   GitLab: pass `labels` = the label to the MR tool (GitLab creates a missing label); if the
+   tool takes no labels, set it with the tool ending in `update_merge_request`. If adding the
+   label fails, open the PR without it and say so in the Jira comment: the label never
+   stops a PR. Updating an open PR: add the label when it has open items, remove it when
+   it no longer does.
 4. PR body (written to `$CONVEYOR2_RUN_DIR/pr-body.md`), in this order: what
    changed and why (from the plan); the **Open items** section when anything is
    still open (step 10, "Review not run"); then the **Impact** and **Decisions made**
