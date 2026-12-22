@@ -131,6 +131,7 @@ agents:
 | `scheduler.max_parallel` | `3` | Scheduled runs at once. Can't be more than `workspace.slots.count`. |
 | `scheduler.label` / `status` / `jql` | `scheduled` / `To Do` / none | Which tickets get picked up. |
 | `scheduler.mcp_server` | none | Jira MCP server name from `claude mcp list`. Polls call it directly instead of `claude -p`. Also used to read and claim tickets with no model. `tracker.mcp_server` works too. |
+| `~/.conveyor2/mcp.json` | none | Optional `{ "mcpServers": { ... } }`, looked up before Claude Code's config. Use it to keep a local `mcp-remote` entry for Conveyor when your sessions use the HTTP one. |
 | `scheduler.wait_for_dependencies` | `true` | Hold a ticket until the work it builds on is merged into the base: its "is blocked by" links, plus sibling subtasks a judge finds it needs. Label `no-wait` skips it. Needs an MCP server. |
 | `scheduler.judge_model` | `sonnet` | Model for the dependency judge. |
 | `notify.on_pr` | none | Command run when a run ends with a PR, e.g. to post to Teams. Gets `CONVEYOR_KEY`, `CONVEYOR_PR_URL`, `CONVEYOR_STATUS`, `CONVEYOR_SUMMARY`, `CONVEYOR_REPO`, `CONVEYOR_BRANCH`. |

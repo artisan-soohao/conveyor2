@@ -214,6 +214,13 @@ from the URL. On V2:
   it returns `{ missing, available }`, with the list read through `executeRead`
   `listJiraIssueTransitions`. `{ dryRun: true }` finds the transition without performing it.
 
+**HTTP or local server** (`mcp-http.js`): these calls go straight over HTTP, with no local process, when
+the server entry is `type: "http"` with an `Authorization` header, or a plain `mcp-remote <url>` entry
+whose saved login is valid for at least 5 more minutes. Conveyor only reads that login; `mcp-remote`
+renews it, so near its expiry (and whenever connecting over HTTP fails) the local server is started
+as before. Once a call has been sent, a failure is not retried on the local server, so no ticket change is made
+twice. Runs always get the entry itself. `~/.conveyor2/mcp.json` entries win over Claude Code's.
+
 **Polls** (`scheduler.js`): with an `mcp_server`, a poll calls `searchJiraIssuesUsingJql`
 directly, with a 90 s timeout. On any other failure it falls back to
 `claude -p --model haiku --strict-mcp-config` with only that server. With no `mcp_server`, it uses

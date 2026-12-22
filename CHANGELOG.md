@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased: Jira over direct HTTP
+
+- **Polls and ticket updates call a remote Jira MCP server over HTTP**, without starting `mcp-remote`, while the login
+  it saved is still valid; `mcp-remote` is only started to renew it or when HTTP fails. `type: "http"` entries with an
+  `Authorization` header work too. Local servers work as before (`mcp/mcp-http.js`).
+- **`~/.conveyor2/mcp.json`**: MCP servers for Conveyor only, looked up before Claude Code's config.
+
 ## Unreleased: the open-items stage is named OPEN_ITEMS, and its PR is labelled
 
 - **`NEEDS_HELP` stage renamed `OPEN_ITEMS`.** It is step 10: the run opens a draft PR with an Open
