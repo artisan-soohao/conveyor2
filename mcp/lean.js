@@ -31,7 +31,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { readJson } = require('../engine/lib/common');
+const { readJson, home } = require('../engine/lib/common');
 
 /* Built-in tools a run uses: the stages and agents need Read/Grep/Glob/Edit/Write/Bash,
  * Task for subagents, Skill for the stage skills, ToolSearch for deferred MCP tools,
@@ -50,9 +50,12 @@ function toolArgs(cfg) {
 const claudeDir = () => process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
 const claudeJson = () => path.join(process.env.CLAUDE_CONFIG_DIR || os.homedir(), '.claude.json');
 
-/* One MCP server's definition the way Claude Code resolves it for `repo`:
+/* One MCP server's definition: Conveyor's own (~/.conveyor2/mcp.json, for servers it should reach
+ * another way than your sessions do), else the way Claude Code resolves it for `repo`:
  * local scope (~/.claude.json projects[repo]), then the project's .mcp.json, then user scope. */
 function mcpServerConfig(name, repo) {
+  const own = readJson(path.join(home(), 'mcp.json'), {}) || {};
+  if (own.mcpServers && own.mcpServers[name]) return own.mcpServers[name];
   const cj = readJson(claudeJson(), {}) || {};
   const norm = p => path.resolve(p).replace(/\\/g, '/').toLowerCase();
   if (repo) {

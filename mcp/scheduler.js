@@ -81,6 +81,7 @@ async function findCandidates(repo, sc, site, mcpServer, { direct = require('./j
   if (!r.error) { log(`[scheduler] direct MCP found: ${JSON.stringify(r.keys)}`); return { tickets: r.tickets, keys: r.keys, path: 'direct' }; }
   if (r.auth) {
     log(`[scheduler] ${r.error}`);
+    if (r.token) return { error: `${mcpServer}: ${r.error} (details: ${logFile})`, auth: true, path: 'direct' };
     return { error: `the ${mcpServer} login has to be renewed (its OAuth token expired; sign in again: claude, /mcp, ${mcpServer}, Authenticate) (details: ${logFile})`, auth: true, path: 'direct' };
   }
   log(`[scheduler] direct MCP failed: ${r.error}\n[scheduler] path: claude -p (fallback)`);

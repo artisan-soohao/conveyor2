@@ -2,7 +2,7 @@
 /*
  * The scheduler's Jira search without a model: start the Atlassian MCP server
  * the scheduler config names (scheduler.mcp_server) and speak MCP to it over
- * stdio ourselves — initialize, tools/list, then the tool ending in
+ * HTTP (mcp-http.js) or stdio ourselves — initialize, tools/list, then the tool ending in
  * searchJiraIssuesUsingJql. No `claude` process, no tokens.
  *
  * A small hand-written JSON-RPC client (newline-delimited JSON, as the MCP stdio
@@ -30,6 +30,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { home, hiddenConsole, treeOpts, killTree } = require('../engine/lib/common');
+const http = require('./mcp-http');
 
 const TIMEOUT_MS = 90 * 1000;
 // What mcp-remote prints when its cached token no longer works and it starts a browser sign-in.
@@ -73,8 +74,36 @@ function parseSearchResult(result, KEY_RE) {
   return { tickets, keys: tickets.map(t => t.key) };
 }
 
-/* Start `def` (a ~/.claude.json mcpServers entry) and run fn(rpc, tools). Always shuts the server down. */
-function withServer(def, cwd, log, fn, timeoutMs) {
+/* Connect to `def` (an mcpServers entry) and run fn(rpc, tools): over HTTP when the entry has its own
+ * Authorization header or a saved mcp-remote login that is still valid (mcp-http.js), else by starting
+ * the local server. An HTTP problem before fn has run falls back to the local server; once fn has
+ * started it does not, because fn may already have changed the ticket. */
+async function withServer(def, cwd, log, fn, timeoutMs) {
+  const t = http.target(def);
+  if (!t.url) {
+    if (def && def.type === 'http') return { error: `cannot call the MCP server over HTTP: ${t.reason}`, fallback: true };
+    return withLocalServer(def, cwd, log, fn, timeoutMs);
+  }
+  let conn;
+  try {
+    conn = await http.connect(t, Date.now() + timeoutMs, { name: 'conveyor-scheduler', version: '2' });
+  } catch (e) {
+    const rejected = e.status === 401 || e.status === 403;
+    if (t.login === 'saved') {
+      log(`[direct] HTTP failed (${e.message}); starting the local server`);
+      return withLocalServer(def, cwd, log, fn, timeoutMs);
+    }
+    if (rejected) return { error: `the MCP server refused the entry's Authorization header (${e.message}): renew its token`, auth: true, token: true };
+    return { error: `Jira search (direct MCP over HTTP) failed: ${e.message}`, fallback: true };
+  }
+  log(`[direct] over HTTP to ${hostOf(t.url)} (${t.login === 'saved' ? 'saved mcp-remote login' : 'the entry\'s own header'})`);
+  try { return await fn(conn.rpc, conn.tools); }
+  catch (e) { return { error: `Jira search (direct MCP over HTTP) failed: ${e.message}`, fallback: true }; }
+  finally { await conn.close(); }
+}
+
+/* Start `def` (a stdio mcpServers entry) and run fn(rpc, tools). Always shuts the server down. */
+function withLocalServer(def, cwd, log, fn, timeoutMs) {
   return new Promise(resolve => {
     if (!def || !def.command || (def.type && def.type !== 'stdio')) return resolve({ error: `MCP server is not a stdio server (type ${def && def.type})`, fallback: true });
     let child, done = false, buf = '', stderr = '', id = 0, timer = null;
