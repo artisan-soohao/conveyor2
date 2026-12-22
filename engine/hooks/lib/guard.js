@@ -214,6 +214,28 @@ function checkWrite(input) {
 
 // ---------------------------------------------------------------- shell commands
 
+/* A reset that keeps the files (--soft, --mixed) onto a commit this branch does not contain makes the
+ * next commit undo everything that commit has and the branch lacks: the base's tip, when something
+ * was merged while the run worked. Only a commit already in the branch's history will do. */
+function checkReset(cmd, c, j) {
+  const cwd = j.workspace && j.workspace.path;
+  const base = `${(c.scm && c.scm.remote) || 'origin'}/${(c.scm && c.scm.base) || 'main'}`;
+  const how = `Squash onto the commit the branch started from: git reset --soft "$(git merge-base HEAD ${base})"`;
+  for (const m of cmd.matchAll(/\bgit\b(?:\s+-C\s+(?:"[^"]*"|'[^']*'|\S+))*\s+reset\b([^|;&\n]*)/g)) {
+    const args = m[1];
+    if (/\s--(hard|merge|keep)\b/.test(args)) continue;
+    if (/[$`]/.test(args)) {
+      // A computed commit can't be looked up here: fine when it is the merge-base.
+      if (/\s--(soft|mixed)\b/.test(args) && !/\bmerge-base\b/.test(cmd)) deny(`cannot tell which commit this reset goes to. ${how}`);
+      continue;
+    }
+    const ref = args.trim().split(/\s+/).map(a => a.replace(/^["']|["']$/g, '')).find(a => a && !a.startsWith('-'));
+    const sha = ref && cwd ? git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], cwd).trim() : '';
+    if (!sha) continue; // no commit named (git reset, git reset <file>), or git itself will refuse it
+    if (git(['merge-base', sha, 'HEAD'], cwd).trim() !== sha) deny(`"${ref}" is not in this branch's history, so committing after this reset would undo work merged there. ${how}`);
+  }
+}
+
 function checkBash(input) {
   const cmd = cmdOf(input);
   const c = config();
@@ -237,6 +259,7 @@ function checkBash(input) {
       }
     }
   }
+  if (/\bgit\b[^|;&]*\breset\b/.test(cmd)) checkReset(cmd, c, j);
   if (/\brm\s+-[a-zA-Z]*[rR][a-zA-Z]*f|\brm\s+-[a-zA-Z]*f[a-zA-Z]*[rR]/.test(cmd)) {
     if (/(vendor|node_modules|\.env|\.git)([\\/]|\s|$|["'])/.test(cmd)) deny('refusing a recursive delete of vendor/, node_modules/, .env or .git.');
     if (/\.\.([\\/]|\s|$)|\s~|\s\/(\s|$)|\s[A-Za-z]:[\\/]?(\s|$)/.test(cmd)) deny('refusing a recursive delete that reaches outside the slot.');

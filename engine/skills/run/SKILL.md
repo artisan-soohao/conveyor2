@@ -397,7 +397,7 @@ Write it to `$CONVEYOR2_RUN_DIR/goals.json`, then:
 
 ```bash
 node "$E/review/engine.js" goals --repo "$SLOT" --ticket <KEY> --file "$CONVEYOR2_RUN_DIR/goals.json"
-node "$E/skills/run/lib/journal.js" set review.start_sha "$(git -C "$SLOT" rev-parse <remote>/<scm.base>)"
+node "$E/skills/run/lib/journal.js" set review.start_sha "$(git -C "$SLOT" merge-base HEAD <remote>/<scm.base>)"
 ```
 
 The reviewer judges each goal from the code diff (no proofs). Then `journal.js checkpoint GOALS`.
@@ -578,7 +578,12 @@ goal as unproven, plus the What was proven section of the last `review-rN.json`
 if one exists (its findings too). The Jira comment says the same. The outcome is
 `pr_opened`.
 
-1. Squash the rounds: `git reset --soft <review.start_sha>`, then one commit
+1. Squash the rounds onto the commit the branch started from:
+   ```bash
+   git -C "$SLOT" reset --soft "$(git -C "$SLOT" merge-base HEAD <remote>/<scm.base>)"
+   ```
+   Never onto the tip of `<remote>/<scm.base>` or a sha noted earlier: when something was
+   merged while this run worked, that commit would undo it (the hooks deny it). Then one commit
    with a real message (`<KEY>: <summary>`), using `git.identity` if set, and
    `Co-authored-by: <git.co_author>` if set.
 2. Push **this run's branch only**: `git push -u <remote> <branch>`. If the
