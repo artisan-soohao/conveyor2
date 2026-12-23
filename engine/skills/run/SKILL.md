@@ -350,9 +350,9 @@ node "$E/skills/run/lib/batches.js"
 It reads `plan.json` and prints `groups` (each `{ group, of, files, done }`), `next`
 and `commit_message_for_next`. A touch-set of up to `stages.implement.batch_files`
 source files (default 8) is one group; a larger one is several, in dependency
-order. Every implementer call gets the task, `stages.implement.skill` if set, and
-the plan **as the file path** `$CONVEYOR2_RUN_DIR/plan.json` (it reads what it
-needs), never the plan pasted in.
+order. Every implementer call gets the task and the plan **as the file path**
+`$CONVEYOR2_RUN_DIR/plan.json` (it reads what it needs), never the plan pasted in.
+It loads `stages.implement.skill` itself, from `resolved-config.json`.
 
 - **One group** (`batched: false`): invoke `conveyor-implementer` once for the
   whole plan, then `git add -A && git commit -m "conveyor: <KEY> implement"`.
@@ -506,7 +506,8 @@ node "$E/skills/run/lib/suite-cmd.js" --repo "$SLOT" --base "$(git -C "$SLOT" me
 ```
 
 It prints `{ scope, files, command, cwd }`: the test files the branch adds or
-changes, plus those named in `goals.json`, and the command that runs just them.
+changes, plus those named in `goals.json`, and the command that runs just them. If it
+also prints a `note`, copy that into the PR body's notes for the reviewer.
 Exit 3 (no test file found): the task has no tests to show; step 10 with the reason
 "no test files for this task". Don't run the whole suite instead, and don't pick
 tests yourself.

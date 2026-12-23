@@ -14,6 +14,7 @@ const config = require('../engine/lib/config');
 const runs = require('./runs');
 const { init } = require('./init');
 const { doctor, format } = require('./doctor');
+const standards = require('../engine/lib/standards');
 const slots = require('../engine/lib/slots');
 const { readJson } = require('../engine/lib/common');
 const scheduler = require('./scheduler');
@@ -189,6 +190,14 @@ function describeRun(r, detail) {
   return lines.join('\n');
 }
 
+/* Said when a run starts, for projects nobody has run conveyor_doctor on. Never stops a start. */
+function standardsHint(root) {
+  try {
+    const w = standards.check(config.load(root), root).find(s => s.level === 'warn');
+    return w ? `\n\nTell the user: ${w.detail}. Suggestion: ${w.fix}.` : '';
+  } catch { return ''; }
+}
+
 const handlers = {
   conveyor_start({ task, repo, fresh }) {
     const root = resolveRepo(repo);
@@ -202,7 +211,7 @@ const handlers = {
     return `Started ${r.key} in the background (run ${r.id}).\n` + reuse +
       `Branch ${r.branch}, project ${r.repo}.\n` +
       'It will plan, implement, test, review and open a PR on its own. You will get a desktop notification when it finishes; ' +
-      'use conveyor_status to follow it.';
+      'use conveyor_status to follow it.' + standardsHint(root);
   },
   conveyor_resume({ run_id, only }) {
     if (!run_id) throw new Error('name the run to resume (run_id); conveyor_status lists recent runs.');
@@ -242,6 +251,7 @@ const handlers = {
     if (given.length) out.push('', 'Your answers (these win over the guesses above):', ...given.map(([k, v]) => `- ${k}: ${JSON.stringify(v)}`));
     if (res.questions.length) out.push('', 'Needs an answer from you:', ...res.questions.map(x => `- ${x}`));
     if (res.problems.length) out.push('', 'Still missing (runs will refuse until fixed):', ...res.problems.map(x => `- ${x}`));
+    if (res.suggest.length) out.push('', 'Coding standards (suggest this to the user):', ...res.suggest.map(x => `- ${x}`));
     out.push('', res.next);
     return out.join('\n');
   },

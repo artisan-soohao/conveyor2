@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased: coding standards reach the implementer; helpers are not run as tests
+
+- **The implementer loads `stages.implement.skill`.** It had no Skill tool, and the skill's name often was not in
+  its prompt, so configured standards were never read (KB-814, 815, 816). It now has the tool and takes the name from
+  the run's config, in fix rounds too. A skill it cannot load is the first note for the reviewer.
+- **Missing standards are said up front.** `conveyor_init`, `conveyor_doctor` and `conveyor_start` warn when no
+  standards are set, the skill is not on this machine, or it is not committed, and suggest one project-wide skill for
+  the team (`.claude/skills/project-standards/SKILL.md`). It never stops a run (`engine/lib/standards.js`).
+- **The suite step runs only files with tests in them.** Any file under `tests/` used to count, so a trait or fixture the
+  branch added was run as a test and turned a good suite red (TM-1629, TM-1638). When only helpers changed, the
+  tests that use them are run instead, 20 at most.
+
 ## Unreleased: a run no longer undoes work merged while it ran
 
 - **Squash onto where the branch started.** A run squashed its commits onto the base branch's newest commit. When

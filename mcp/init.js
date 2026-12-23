@@ -7,6 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const { git, which } = require('../engine/lib/common');
+const standards = require('../engine/lib/standards');
 const config = require('../engine/lib/config');
 
 const exists = (...p) => fs.existsSync(path.join(...p));
@@ -150,7 +151,7 @@ function toYaml(c) {
   L.push(`    lockfiles: ${list(c.lockfiles)}`);
   L.push('    prepare: []             # run on every claim, on the task branch: e.g. create + migrate the slot DB');
   L.push('', 'stages:', '  plan:', `    approval: ${c.planApproval}         # auto, or gated (wait for conveyor_approve_plan); scheduled runs are always auto`);
-  L.push('  implement:', '    skill: null             # a skill with your coding standards, if you have one');
+  L.push('  implement:', '    skill: null             # a skill with your coding standards; one for the whole team: .claude/skills/project-standards');
   L.push('  review:', '    skill: null             # a skill with your review standards, if you have one', '    max_fix_loops: 2');
   L.push('  test:', `    command: ${q(c.testCmd)}`, `    cwd: ${q(c.app)}`, ...(c.filter ? [`    filter: ${q(c.filter)}     # runs one named test ({name}); the review checks a goal's own test itself`] : []), ...(c.probe ? [`    probe: ${q(c.probe)}     # conveyor_doctor runs this to prove the tests start`] : []), '    infra_signatures: []    # regexes that mean "environment broken", not "test failed"');
   L.push('', 'notify:', '  desktop: true', '  tracker_comment: true', '');
@@ -196,6 +197,7 @@ function init({ repo, answers = {}, overwrite = false }) {
     written: true, path: p, stack: d.stack, guessed: d.guessed, answers: a,
     questions: d.questions.filter(x => !answered.some(k => x.includes(k) || x.includes(k.replace('_', '.')))),
     problems: config.problems(cfg),
+    suggest: standards.check(cfg, repo).filter(s => s.level === 'warn').map(s => `${s.detail}. Suggestion: ${s.fix}.`),
     next: 'Review the file, commit .conveyor/config.yml, then run conveyor_doctor.',
   };
 }

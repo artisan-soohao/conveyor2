@@ -56,6 +56,31 @@ console.log('\nrelated (default)');
     'a goal path that does not exist is dropped');
 }
 
+console.log('\nhelpers under tests/ are not tests');
+{
+  const at = g('rev-parse', 'HEAD');
+  put('tests/Concerns/BuildsUsers.php', '<?php trait BuildsUsers {}'); put('tests/TestCase.php'); put('tests/fixtures/users.json', '{}');
+  const build = (command = 'phpunit') => sc.build({ repo, base: at, test: { command }, goals: null });
+  let r = build();
+  check(r.files.length && !r.files.some(f => /Concerns|TestCase|fixtures/.test(f)), 'a trait, base class or fixture is not run as a test', JSON.stringify(r.files));
+  put('tests/Unit/OldTest.php', '<?php class OldTest { use BuildsUsers; }'); g('add', '-A'); g('commit', '-qm', 'helpers');
+  const at2 = g('rev-parse', 'HEAD');
+  put('tests/Concerns/BuildsUsers.php', '<?php trait BuildsUsers { /* changed */ }');
+  r = sc.build({ repo, base: at2, test: { command: 'phpunit' }, goals: null });
+  check(JSON.stringify(r.files) === '["tests/Unit/OldTest.php"]' && !r.note, 'only a helper changed: the tests that use it are run', JSON.stringify(r));
+  for (let i = 0; i < 25; i++) put(`tests/Many/M${i}Test.php`, 'use BuildsUsers;');
+  g('add', 'tests/Many'); g('commit', '-qm', 'many');
+  r = sc.build({ repo, base: g('rev-parse', 'HEAD'), test: { command: 'phpunit' }, goals: null });
+  check(r.files.length === 20 && /20 of the 26/.test(r.note), 'a widely used helper: capped, and the note says so', JSON.stringify(r));
+  g('checkout', '-q', '--', '.');
+  put('test/plain.js', "test('x', () => {});"); put('test/util.js', 'module.exports = {};');
+  const yes = ['a/FooTest.php', 'x/foo_test.dart', 'x/foo_test.go', 'tests/test_a.py', 'src/a.test.ts', 'src/a.spec.jsx', '__tests__/a.js', 'spec/a_spec.rb', 'test/plain.js'];
+  const no = ['tests/Pest.php', 'tests/conftest.py', 'test/util.js', 'test/helpers.dart', 'tests/data.json', 'src/latest.js'];
+  check(yes.every(f => sc.isTestFile(repo, f)), 'each language\'s test naming is recognised', yes.filter(f => !sc.isTestFile(repo, f)));
+  check(!no.some(f => sc.isTestFile(repo, f)), 'helpers are not', no.filter(f => sc.isTestFile(repo, f)));
+  fs.rmSync(path.join(repo, 'test'), { recursive: true });
+}
+
 console.log('\nfull, and nothing found');
 {
   const r = sc.build({ repo, base, test: { command: 'php vendor/bin/phpunit', scope: 'full' }, goals: null });
