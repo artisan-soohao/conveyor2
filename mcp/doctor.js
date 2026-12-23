@@ -11,6 +11,7 @@ const { spawnSync } = require('child_process');
 const { which, git, sh, IS_WIN } = require('../engine/lib/common');
 const config = require('../engine/lib/config');
 const slots = require('../engine/lib/slots');
+const standards = require('../engine/lib/standards');
 const { claudeBin } = require('./runs');
 
 function doctor({ repo, runGuardrailSuite = true }) {
@@ -53,6 +54,9 @@ function doctor({ repo, runGuardrailSuite = true }) {
   if (!problems.length) ok('config', `base ${cfg.scm.base}, PRs into ${cfg.scm.pr.target}, protected: ${cfg.scm.protected.join(', ')}`);
   const tracked = git(['ls-files', '--error-unmatch', '.conveyor/config.yml'], repo, { allowFail: true });
   if (!tracked) warn('config', '.conveyor/config.yml is not committed', 'commit it so teammates get the same setup');
+
+  // The coding standards runs follow.
+  for (const s of standards.check(cfg, repo)) (s.level === 'ok' ? ok : warn)('standards', s.detail, s.fix);
 
   // The remote and the PR tool.
   const remote = cfg.scm.remote;

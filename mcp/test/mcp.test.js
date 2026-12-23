@@ -114,6 +114,7 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
   console.log('\ninit');
   r = await c.call('conveyor_init', {});
   check(!r.isError && /Wrote/.test(r.text) && /test command: npm test/.test(r.text) && /scm.base: main/.test(r.text), 'init works out the test command and base branch', r.text);
+  check(/no coding standards set/.test(r.text) && /\.claude\/skills\/project-standards\/SKILL\.md/.test(r.text), 'init suggests project-wide standards when there are none', r.text);
   check(/npm ci/.test(fs.readFileSync(path.join(repo, '.conveyor', 'config.yml'), 'utf8')), 'init adds dependency setup for slots');
   check(/\.conveyor\/STOP/.test(fs.readFileSync(path.join(repo, '.gitignore'), 'utf8')), 'init ignores the STOP file');
   r = await c.call('conveyor_init', {});
@@ -127,6 +128,7 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
   console.log('\ndoctor');
   r = await c.call('conveyor_doctor', {});
   check(/READY|NOT READY/.test(r.text) && /guardrails: conformance suite: \d+ passed/.test(r.text) && /remote: origin\/main is reachable/.test(r.text), 'doctor runs the checks and the guardrail suite', r.text);
+  check(/warn\s+standards: no coding standards set/.test(r.text), 'doctor warns when there are no coding standards', r.text);
   check(/probe passed: npm test/.test(r.text), 'init set a test probe and doctor ran it', r.text);
   const cfgFile = path.join(repo, '.conveyor', 'config.yml');
   const goodCfg = fs.readFileSync(cfgFile, 'utf8');

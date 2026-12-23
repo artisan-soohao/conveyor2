@@ -237,6 +237,7 @@ async function reviewAndSuite(ctx) {
       if (!smb.ok) return writeOutcome(ctx, { status: 'needs_help', reason: `no merge-base with ${baseRef}: ${smb.err}` });
       const suite = suiteCmd.build({ repo: ctx.slot, base: smb.out, test, goals: readJson(path.join(ctx.runDir, 'goals.json'), null) });
       if (!suite.command) return writeOutcome(ctx, { status: 'needs_help', reason: 'no test files for this task (stages.test.scope: related found none on the branch or in goals)' });
+      if (suite.note && !ctx.notes.includes(suite.note)) ctx.notes.push(suite.note);
       const outFile = path.join(ctx.runDir, 'suite.out');
       // the related command is built in sh syntax (quoting, a for loop): bash, also on Windows
       const s = await shellAsync(ctx, suite.command, path.resolve(ctx.slot, suite.cwd || '.'), outFile, { withBash: suite.scope === 'related' });

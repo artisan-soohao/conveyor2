@@ -93,7 +93,10 @@ stages:
   plan:
     approval: auto                # auto, or gated (wait for conveyor_approve_plan; manual runs only)
   implement:
+    skill: project-standards      # a skill with your coding standards (see below)
     batch_files: 8                # more source files than this = implement in groups (0 = never)
+  review:
+    skill: project-standards      # a skill with your review standards; can be the same one
   test:
     command: "npm test"           # required
     scope: related                # related (default): only the task's own test files; full: the whole command
@@ -121,6 +124,14 @@ agents:
     implementer: sonnet
     test_author: sonnet
 ```
+
+### Coding standards
+
+Keep one set of standards per project, in the repo, so every teammate and every run follows the
+same rules: write them in `.claude/skills/project-standards/SKILL.md` (ask Claude to draft it from
+the codebase), set `stages.implement.skill` and `stages.review.skill` to `project-standards`, and
+commit both. A skill from a plugin works too, but then each teammate must have that plugin.
+`conveyor_init`, `conveyor_doctor` and `conveyor_start` say so when the standards are missing.
 
 ### Keys you'll change most
 
