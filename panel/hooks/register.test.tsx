@@ -569,9 +569,19 @@ test('PRs: picking a project drops down its PRs, one project at a time', async (
 
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
     const has = async (id: string) => !!(await ui.find({ type: 'Button', key: `open-pr-${id}` } as any))
+    // an opened project is wrapped in a border, with its PRs inside
+    const boxOf = (n: any, key: string): any => n?.props?.key === key || n?.key === key ? n
+      : [n?.props?.children, n?.children].flat(Infinity).reduce((hit: any, c: any) => hit ?? (c && typeof c === 'object' ? boxOf(c, key) : undefined), undefined)
+    const wraps = async (project: string, id: string) => {
+      const box = boxOf(await ui.drawn(), `project-row-${project}`)
+      return box?.props?.borderStyle === 'round' && JSON.stringify(box).includes(`open-pr-${id}`)
+    }
     // every project starts closed; three PRs fit without paging
     expect(await has('run-p1')).toBe(false)
+    expect(await wraps('shop', 'run-p1')).toBe(false)
     await ui.press({ type: 'Button', key: 'project-shop' } as any)
+    expect(await wraps('shop', 'run-p1')).toBe(true)
+    expect(boxOf(await ui.drawn(), 'project-row-admin').props?.borderStyle).toBe(undefined)
     for (const i of [1, 2, 3]) expect(await has(`run-p${i}`)).toBe(true)
     expect(await has('run-q1')).toBe(false)
     expect(await ui.find({ type: 'Button', key: 'prs-older' } as any)).toBeFalsy()

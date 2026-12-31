@@ -800,9 +800,12 @@ export const register: Register = on => {
           {g.rows.slice(at.start, at.end).map(r => prRow(r, keepsOpenLine))}
           {isPaged && (
             <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
-              <Box width={10}>{at.page > 0 && <Button key="prs-newer" label="Newer" onPress={go(at.page - 1)} />}</Box>
               <Text dimColor size="caption">{at.start + 1}–{at.end} of {g.rows.length}</Text>
-              <Box width={10} justifyContent="flex-end">{at.page < at.pages - 1 && <Button key="prs-older" label="Older" onPress={go(at.page + 1)} />}</Box>
+              <Box flexDirection="row" gap={1}>
+                {at.page > 0 && <Button key="prs-newer" label="Newer" onPress={go(at.page - 1)} />}
+                {/* On the last page Older's space stays, so Newer does not move under the pointer. */}
+                {at.page < at.pages - 1 ? <Button key="prs-older" label="Older" onPress={go(at.page + 1)} /> : <Box width={9} />}
+              </Box>
             </Box>
           )}
         </Box>
@@ -844,7 +847,7 @@ export const register: Register = on => {
       </Box>
     )
 
-    /* One row per project, the one with the latest PR first. Opening one shows its Review switch and its PRs, and closes the others. */
+    /* One row per project, the one with the latest PR first. Opening one puts a border round it, its Review switch and its PRs, and closes the others. */
     const projects = [...new Set([...prGroups.map(g => g.title), ...slots.map(s => s.project), ...reviews.map(r => r.project)])]
     const projectsBlock = projects.length > 0 && (
       <Box flexDirection="column" gap={1}>
@@ -864,7 +867,7 @@ export const register: Register = on => {
             ...(inUse.length ? inUse : mine.length ? [`${count('free', 'unused')} free`] : []),
           ]
           return (
-            <Box key={`project-row-${p}`} flexDirection="column">
+            <Box key={`project-row-${p}`} flexDirection="column" {...(isOpen ? { paddingX: 1, borderStyle: 'round', borderColor: 'suggestion' } : {})}>
               <Box flexDirection="row" justifyContent="space-between" gap={1}>
                 <Button key={`project-${p}`} plain label={`${isOpen ? '▾' : '▸'} ${p}`} onPress={async () => {
                   await update($, prPageAtom, () => ({ project: p, page: 0 }))
@@ -873,7 +876,7 @@ export const register: Register = on => {
                 <Text size="caption" color={count('stale') ? 'error' : undefined} dimColor={!count('stale')}>{sum.join(' · ')}</Text>
               </Box>
               {isOpen && review && (
-                <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1} paddingX={1} borderStyle="round" borderDimColor>
+                <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
                   <Text size="caption">Code review</Text>
                   <Button key={`review-${p}`} label={`Review: ${review.review}`} onPress={() => setReview($, review, review.review !== 'on')} />
                 </Box>
