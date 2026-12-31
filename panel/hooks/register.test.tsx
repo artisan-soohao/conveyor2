@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { HEARTBEAT_STALE_MS, UPDATE_LOCK_MS, browserCommand, dayText, lostReason, outcomeLabel, prName, reviewOn, settingsScript, slotStatus, ticketTitle, updateStatus } from './register'
+import { HEARTBEAT_STALE_MS, UPDATE_LOCK_MS, browserCommand, dayText, lostReason, outcomeLabel, pageOf, prName, reviewOn, settingsScript, slotStatus, ticketTitle, updateStatus } from './register'
 
 const PANE = {
   plugin: 'conveyor-panel',
@@ -201,19 +201,16 @@ test('the pane opens once the desktop app attaches, after a no-surface open at s
   expect(opens).toEqual([false, true])
 })
 
-test('a Refresh button re-reads runs and slots on demand and writes nothing', async ($, on) => {
-  const writes: string[] = []
-  fakeDisk(on, writes)
-  on('fs.write', (_: any, e: any) => { writes.push(e.path); return { value: undefined } })
+test('neither pane has a Refresh button: the poll keeps them current', async ($, on) => {
+  fakeDisk(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.command.run({ command: 'conveyor', args: '' } as any)
-
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Button', text: /^Refresh$/ } as any)).toBeTruthy()
-  await ui.press({ type: 'Button', key: 'refresh' } as any)
-  expect(await ui.find({ type: 'Text', text: /checked \d\d:\d\d:\d\d/ })).toBeTruthy()
-  expect(writes).toEqual([])
-  await ui.unmount()
+  for (const requestId of ['conveyor-runs', 'conveyor-slots']) {
+    const ui = await $.ui.mount({ ...PANE, requestId, surface: 'desktop' } as any)
+    expect(await ui.find({ type: 'Text', text: /checked \d\d:\d\d:\d\d/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Button', text: /Refresh/ } as any)).toBeFalsy()
+    await ui.unmount()
+  }
 })
 
 const UPD = 'C:/Users/me/.conveyor2/update.json'
@@ -289,12 +286,89 @@ test('up to date: a quiet line with a Check button', async ($, on) => {
   } finally { delete FILES[UPD] }
 })
 
-test('review switch: on unless settings.json switches it off', () => {
-  expect(reviewOn(null)).toBe(true)
-  expect(reviewOn({})).toBe(true)
-  expect(reviewOn({ review: false })).toBe(false)
-  expect(reviewOn({ review: { enabled: false } })).toBe(false)
-  expect(reviewOn({ review: true })).toBe(true)
+test('reviewOn: a project\'s own setting, else the one for every project, else on', () => {
+  expect(reviewOn(null, 'shop-1')).toBe(true)
+  expect(reviewOn({}, 'shop-1')).toBe(true)
+  expect(reviewOn({ review: false }, 'shop-1')).toBe(false)
+  expect(reviewOn({ review: { enabled: false } }, 'shop-1')).toBe(false)
+  expect(reviewOn({ review: 'off' }, 'shop-1')).toBe(false)
+  const own = { review: false, projects: { 'shop-1': { review: true } } }
+  expect(reviewOn(own, 'shop-1')).toBe(true)
+  expect(reviewOn(own, 'admin-2')).toBe(false)
+})
+
+const SETTINGS = 'C:/Users/me/.conveyor2/settings.json'
+const RUNS = 'C:/Users/me/.conveyor2/runs'
+
+/* Two more projects on the fake disk: admin with two checkouts, and api with slots but no run yet. */
+function addProjects() {
+  for (const [dir, repo] of [['admin-aaaaaa', 'C:/Flock/admin'], ['admin-bbbbbb', 'C:/Herd/admin']]) {
+    DIRS[RUNS]!.push(dir!)
+    DIRS[`${RUNS}/${dir}`] = ['run-1']
+    FILES[`${RUNS}/${dir}/run-1/run.json`] = JSON.stringify({ id: dir, key: `TM-${dir}`, repo, state: 'finished', started_at: '2026-12-01T00:00:00Z', finished_at: '2026-12-01T00:00:00Z', outcome: { status: 'needs_help' } })
+    FILES[`${RUNS}/${dir}/run-1/resolved-config.json`] = JSON.stringify({ project: { slug: dir } })
+  }
+  DIRS['C:/Users/me/.conveyor2/slots']!.push('api-cccccc')
+  FILES['C:/Users/me/.conveyor2/slots/api-cccccc/state.json'] = JSON.stringify({ slots: {} })
+  return () => {
+    for (const dir of ['admin-aaaaaa', 'admin-bbbbbb']) {
+      delete DIRS[`${RUNS}/${dir}`]
+      delete FILES[`${RUNS}/${dir}/run-1/run.json`]
+      delete FILES[`${RUNS}/${dir}/run-1/resolved-config.json`]
+    }
+    DIRS[RUNS] = ['shop-1']
+    DIRS['C:/Users/me/.conveyor2/slots'] = ['shop-1']
+    delete FILES['C:/Users/me/.conveyor2/slots/api-cccccc/state.json']
+    delete FILES[SETTINGS]
+    delete FILES[UPD]
+  }
+}
+
+test('Review is switched per project: one press changes that project alone, in all its checkouts', async ($, on) => {
+  const removeProjects = addProjects()
+  FILES[UPD] = JSON.stringify({ installed_sha: A, available_sha: A, checked_at: Date.now(), runner: RUNNER })
+  FILES[SETTINGS] = JSON.stringify({ review: false, projects: { 'shop-1': { review: true } } })
+  const ran: string[][] = []
+  const toasts: string[] = []
+  let failsFor = ''
+  try {
+    fakeDisk(on)
+    // stands in for `settings.js set review on|off <slug>`
+    on('process.run', (_: any, e: any) => {
+      ran.push([...e.argv])
+      const [, , , , value, slug] = e.argv
+      if (slug === failsFor) return { value: { exitCode: 1, stdout: '', stderr: 'disk full', isStdoutTruncated: false, isStderrTruncated: false } }
+      const s = JSON.parse(FILES[SETTINGS]!)
+      s.projects[slug] = { review: value === 'on' }
+      FILES[SETTINGS] = JSON.stringify(s)
+      return { value: { exitCode: 0, stdout: '{}', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    })
+    on('ui.toast', (_: any, e: any) => { toasts.push(e.text); return { value: undefined } })
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.command.run({ command: 'conveyor', args: '' } as any)
+
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    const shows = async (project: string, label: string) => !!(await ui.find({ type: 'Button', key: `review-${project}`, text: new RegExp(`^Review: ${label}$`) } as any))
+    expect(await ui.find({ type: 'Button', key: 'review-switch' } as any)).toBeFalsy()
+    expect(await shows('repo', 'on')).toBe(true) // its own setting
+    expect(await shows('admin', 'off')).toBe(true) // no run of admin has a slot; the setting for every project applies
+    expect(await shows('api', 'off')).toBe(true) // slots, but no run yet
+
+    await ui.press({ type: 'Button', key: 'review-admin' } as any)
+    const script = 'C:/npm/conveyor2-mcp/engine/lib/settings.js'
+    expect(ran).toEqual(['admin-aaaaaa', 'admin-bbbbbb'].map(slug => [RUNNER.node, script, 'set', 'review', 'on', slug]))
+    expect(await shows('admin', 'on')).toBe(true)
+    expect(await shows('repo', 'on')).toBe(true)
+    expect(await shows('api', 'off')).toBe(true)
+    expect(toasts.some(t => /^Review on for admin/.test(t))).toBe(true)
+
+    // one checkout fails to save: the switch shows what is on disk, not what was asked
+    failsFor = 'admin-bbbbbb'
+    await ui.press({ type: 'Button', key: 'review-admin' } as any)
+    expect(await shows('admin', 'mixed')).toBe(true)
+    expect(toasts.some(t => /Review switch for admin not saved: disk full/.test(t))).toBe(true)
+    await ui.unmount()
+  } finally { removeProjects() }
 })
 
 test('the settings CLI sits beside the updater in the package', () => {
@@ -417,10 +491,52 @@ test('ticketTitle and dayText', () => {
   expect(dayText(null)).toBe('')
 })
 
-test('Recent PRs: picking a project drops down every PR it has, one project at a time', async ($, on) => {
+test('pageOf: three a page, the last page filled up, a page past the end is the last', () => {
+  expect(pageOf(0, 0)).toEqual({ start: 0, end: 0, page: 0, pages: 1 })
+  expect(pageOf(3, 0)).toEqual({ start: 0, end: 3, page: 0, pages: 1 })
+  expect(pageOf(7, 0)).toEqual({ start: 0, end: 3, page: 0, pages: 3 })
+  expect(pageOf(7, 1)).toEqual({ start: 3, end: 6, page: 1, pages: 3 })
+  expect(pageOf(7, 2)).toEqual({ start: 4, end: 7, page: 2, pages: 3 })
+  expect(pageOf(4, 9)).toEqual({ start: 1, end: 4, page: 1, pages: 2 })
+})
+
+test('Recent PRs: an open project pages through its PRs three at a time', async ($, on) => {
+  const removeRuns = addRuns([1, 2, 3, 4, 5, 6, 7].map((i): [string, string, string, any] =>
+    [`run-p${i}`, `KB-${i}`, `2026-12-10T0${9 - i}:00:00Z`, { status: 'pr_opened', summary: `change ${i}`, pr_url: `https://github.com/a/x/pull/${i}` }]))
+  try {
+    fakeDisk(on)
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.command.run({ command: 'conveyor', args: '' } as any)
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    const button = async (key: string) => !!(await ui.find({ type: 'Button', key } as any))
+    const range = async (text: RegExp) => !!(await ui.find({ type: 'Text', text }))
+
+    expect(await range(/^1–3 of 7$/)).toBe(true)
+    expect(await button('open-pr-run-p3')).toBe(true)
+    expect(await button('open-pr-run-p4')).toBe(false)
+    expect(await button('prs-newer')).toBe(false)
+    await ui.press({ type: 'Button', key: 'prs-older' } as any)
+    expect(await range(/^4–6 of 7$/)).toBe(true)
+    expect(await button('open-pr-run-p3')).toBe(false)
+    await ui.press({ type: 'Button', key: 'prs-older' } as any)
+    expect(await range(/^5–7 of 7$/)).toBe(true)
+    expect(await button('open-pr-run-p7')).toBe(true)
+    expect(await button('prs-older')).toBe(false)
+    await ui.press({ type: 'Button', key: 'prs-newer' } as any)
+    expect(await range(/^4–6 of 7$/)).toBe(true)
+    // closed and opened again, it starts at the newest
+    await ui.press({ type: 'Button', key: 'project-shop' } as any)
+    expect(await button('prs-older')).toBe(false)
+    await ui.press({ type: 'Button', key: 'project-shop' } as any)
+    expect(await range(/^1–3 of 7$/)).toBe(true)
+    await ui.unmount()
+  } finally { removeRuns() }
+})
+
+test('Recent PRs: picking a project drops down its PRs, one project at a time', async ($, on) => {
   const opened = (n: number, extra = {}) => ({ status: 'pr_opened', summary: `change ${n}`, pr_url: `https://github.com/a/x/pull/${n}`, ...extra })
   const removeRuns = addRuns([
-    ...[1, 2, 3, 4, 5, 6].map((i): [string, string, string, any] => [`run-p${i}`, `KB-${i}`, `2026-12-10T0${9 - i}:00:00Z`, opened(i)]),
+    ...[1, 2, 3].map((i): [string, string, string, any] => [`run-p${i}`, `KB-${i}`, `2026-12-10T0${9 - i}:00:00Z`, opened(i)]),
     ['run-q1', 'TM-1', '2026-12-09T05:00:00Z', opened(21, { open_items: 'BM copy untested' }), 'C:/code/admin'],
     // four newer failures: this ticket is past the limit for runs without a PR, but its first try opened one
     ...[1, 2, 3, 4].map((i): [string, string, string, any, string] => [`run-r${i}`, `TM-${i + 5}`, `2026-12-09T0${9 - i}:30:00Z`, { status: 'env_failed', summary: 'no db' }, 'C:/code/admin']),
@@ -434,9 +550,10 @@ test('Recent PRs: picking a project drops down every PR it has, one project at a
 
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
     const has = async (id: string) => !!(await ui.find({ type: 'Button', key: `open-pr-${id}` } as any))
-    // the project with the latest PR starts open, with all six
-    for (const i of [1, 2, 3, 4, 5, 6]) expect(await has(`run-p${i}`)).toBe(true)
+    // the project with the latest PR starts open; three PRs fit without paging
+    for (const i of [1, 2, 3]) expect(await has(`run-p${i}`)).toBe(true)
     expect(await has('run-q1')).toBe(false)
+    expect(await ui.find({ type: 'Button', key: 'prs-older' } as any)).toBeFalsy()
 
     await ui.press({ type: 'Button', key: 'project-admin' } as any)
     expect(await has('run-p1')).toBe(false)

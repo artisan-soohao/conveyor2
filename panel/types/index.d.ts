@@ -61,6 +61,18 @@ export type UpdateView = {
   runner: { node: string; script: string } | null
 }
 
+/** One project's Review switch. */
+export type ProjectReview = {
+  project: string
+  /** the settings.json keys of its checkouts */
+  slugs: string[]
+  /** mixed: its checkouts differ */
+  review: 'on' | 'off' | 'mixed'
+}
+
+/** The page shown of one project's PRs, 0 the newest. */
+export type PrPage = { project: string; page: number }
+
 /** What a run's card has expanded: its log or its plan. */
 export type Expanded = Record<string, 'log' | 'plan'>
 
@@ -71,10 +83,12 @@ declare module 'claude-code' {
       slots: Shaped<SlotView[]>
       expanded: Shaped<Expanded>
       checkedAt: Shaped<number>
-      /** whether review is on for every project */
-      review: Shaped<boolean>
+      /** review on or off, per project */
+      review: Shaped<ProjectReview[]>
       /** the project whose PRs are dropped down: null until one is picked, '' when closed */
       openProject: Shaped<string | null>
+      /** how far the open project's PRs are paged */
+      prPage: Shaped<PrPage>
       /** whether the runs that ended without a PR are shown */
       noPrOpen: Shaped<boolean>
       update: Shaped<UpdateView | null>
