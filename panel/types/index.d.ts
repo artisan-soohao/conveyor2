@@ -31,6 +31,17 @@ export type RunView = {
   isStopped: boolean
 }
 
+/** Why a stuck slot is stuck, from the record of the run that claimed it. */
+export type StuckCause = {
+  /** what stopped the run, in its own words, or what kept a finished run from freeing the slot */
+  why: string
+  /** how and where the run ended, e.g. "Needs help · at the MR step"; null when its record is missing */
+  ended: string | null
+  endedAt: string | null
+  /** what to do about it */
+  next: string
+}
+
 /** One slot of one project's pool, read from ~/.conveyor2/slots/<project>/state.json. */
 export type SlotView = {
   project: string
@@ -43,8 +54,10 @@ export type SlotView = {
   claimedAt: string | null
   /** stage of the holding run, e.g. IMPLEMENT */
   stage: string | null
-  /** why the slot is in this state, one line */
+  /** why the slot is in this state, one line; a stuck slot has its cause instead */
   note: string | null
+  /** set when the slot is stuck */
+  cause: StuckCause | null
   lastError: string | null
 }
 

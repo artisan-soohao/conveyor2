@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased: why a slot is stuck, in the panel
+
+- **A stuck slot shows its root cause**: what stopped its run in the run's own words, or what kept a finished run from
+  freeing the slot (`it has uncommitted changes`), with the step it ended at, how long ago, and what to do about it.
+- It shows in the opened project, above Review, and in All slots.
+
 ## Unreleased: one project list in the panel
 
 - **Projects and Recent PRs are one list**, the project with the latest PR first. Each row sums up its PRs and slots

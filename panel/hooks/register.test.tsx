@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { HEARTBEAT_STALE_MS, UPDATE_LOCK_MS, browserCommand, dayText, lostReason, outcomeLabel, pageOf, prName, reviewOn, settingsScript, slotStatus, ticketTitle, updateStatus } from './register'
+import { HEARTBEAT_STALE_MS, UPDATE_LOCK_MS, browserCommand, dayText, lostReason, outcomeLabel, pageOf, prName, reviewOn, settingsScript, slotStatus, stuckCause, ticketTitle, updateStatus } from './register'
 
 const PANE = {
   plugin: 'conveyor-panel',
@@ -124,8 +124,42 @@ test('/conveyor-slots opens a pane with every slot of every project', async ($, 
   expect(await ui.find({ type: 'Text', text: /^Held$/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /^Stuck$/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /^Free$/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: /was not released/ })).toBeTruthy()
+  expect((await ui.findAll({ type: 'Text', text: /^Root cause$/ })).length).toBe(2)
   await ui.unmount()
+})
+
+test('a stuck slot shows its root cause inside its opened project', async ($, on) => {
+  fakeDisk(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'conveyor', args: '' } as any)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const causes = async () => (await ui.findAll({ type: 'Text', text: /^Root cause$/ })).length
+  expect(await causes()).toBe(0)
+  await ui.press({ type: 'Button', key: 'project-repo' } as any)
+  expect(await causes()).toBe(2) // slot-3's setup failed, slot-4's run died; the busy and held slots have none
+  expect(await ui.find({ type: 'Text', text: /^slot-3 · KB-700$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^Setup failed/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^Interrupted · at the Review step/ })).toBeTruthy()
+  await ui.unmount()
+})
+
+test('stuckCause says what stopped the run, or what blocks the slot, and what to do', async () => {
+  const now = Date.parse('2026-12-31T00:00:00Z')
+  const help = stuckCause('KB-817', { state: 'finished', finished_at: '2026-12-21T10:56:34Z', slot_note: 'kept slot-3 (needs_help: work may be in it)', outcome: { status: 'needs_help', summary: 'no MR opened: GitLab timed out' } }, 'NEEDS_HELP', now)
+  expect(help).toEqual({ why: 'no MR opened: GitLab timed out', ended: 'Needs help · at the MR step', endedAt: '2026-12-21T10:56:34Z', next: 'Finish what is left, then ask Claude to free the slot.' })
+  // a run that ended well, whose slot holds work: the slot's reason, not the run's
+  const dirty = stuckCause('KB-1', { state: 'finished', slot_note: 'kept slot-1: it has 2 commit(s) not on the remote', outcome: { status: 'pr_opened', summary: 'PR is up' } }, 'SHIP', now)
+  expect(dirty.why).toMatch(/could not be freed: it has 2 commit\(s\) not on the remote$/)
+  expect(dirty.next).toMatch(/^Save or discard/)
+  expect(stuckCause('KB-1', { state: 'finished', slot_note: 'could not free slot-1: EBUSY', outcome: { status: 'pr_opened' } }, null, now).next).toMatch(/^Fix that/)
+  // a usage limit clears by itself, unless its restart time has passed
+  const limit = (retry_after: string) => stuckCause('KB-2', { state: 'interrupted', outcome: { status: 'interrupted', reason: 'usage_limit', summary: 'stopped by the usage limit', retry_after } }, 'REVIEW', now).next
+  expect(limit('2026-12-31T02:00:00Z')).toMatch(/^Nothing: it resumes by itself/)
+  expect(limit('2026-12-30T02:00:00Z')).toMatch(/^Ask Claude to resume KB-2/)
+  expect(stuckCause('KB-3', { state: 'interrupted', outcome: { status: 'interrupted', reason: 'stopped', summary: 'stopped by the STOP file' } }, null, now).next).toMatch(/^Delete the STOP file/)
+  expect(stuckCause('KB-4', { state: 'interrupted' }, null, now).why).toBe('The run ended without saying why.')
+  expect(stuckCause('KB-5', null, null, now).why).toMatch(/record .* is missing/)
 })
 
 test('slotStatus tells busy, held and stuck slots apart', async () => {
@@ -164,7 +198,8 @@ test('a run whose launcher died shows as interrupted at its last stage, and its 
   await $.command.run({ command: 'conveyor-slots', args: '' } as any)
   const slots = await $.ui.mount({ ...PANE, requestId: 'conveyor-slots', props: { ...PANE.props, title: 'Conveyor slots' }, surface: 'desktop' })
   expect(await slots.find({ type: 'Text', text: /slot-4 · KB-418 · IMPLEMENT|slot-4 · KB-418 · REVIEW/ })).toBeFalsy()
-  expect(await slots.find({ type: 'Text', text: /was interrupted \(interrupted\) but the slot was not released/ })).toBeTruthy()
+  expect(await slots.find({ type: 'Text', text: /launcher stopped .* without recording an outcome/ })).toBeTruthy()
+  expect(await slots.find({ type: 'Text', text: /^Ask Claude to resume KB-418/ })).toBeTruthy()
   await slots.unmount()
   expect(writes).toEqual([])
 })
