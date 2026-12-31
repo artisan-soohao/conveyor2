@@ -98,14 +98,14 @@ test('the pane shows a running run with its stage and latest actions', async ($,
   }
 })
 
-test('the runs pane sums up each project\'s slots in one line', async ($, on) => {
+test('the runs pane sums up each project\'s PRs and slots in one line', async ($, on) => {
   fakeDisk(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.command.run({ command: 'conveyor', args: '' } as any)
 
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Text', text: /^repo$/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: /1 of 5 free · 1 busy · 1 held · 2 stuck/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Button', text: /^▸ repo$/ } as any)).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^No PRs yet · 1 busy · 1 held · 2 stuck$/ })).toBeTruthy()
   expect(await ui.find({ type: 'Button', text: /^All slots$/ } as any)).toBeTruthy()
   await ui.unmount()
 })
@@ -336,7 +336,7 @@ function addProjects() {
   }
 }
 
-test('Review is switched per project: one press changes that project alone, in all its checkouts', async ($, on) => {
+test('Review shows only in an opened project, and one press changes that project alone, in all its checkouts', async ($, on) => {
   const removeProjects = addProjects()
   FILES[UPD] = JSON.stringify({ installed_sha: A, available_sha: A, checked_at: Date.now(), runner: RUNNER })
   FILES[SETTINGS] = JSON.stringify({ review: false, projects: { 'shop-1': { review: true } } })
@@ -361,17 +361,21 @@ test('Review is switched per project: one press changes that project alone, in a
 
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
     const shows = async (project: string, label: string) => !!(await ui.find({ type: 'Button', key: `review-${project}`, text: new RegExp(`^Review: ${label}$`) } as any))
-    expect(await ui.find({ type: 'Button', key: 'review-switch' } as any)).toBeFalsy()
+    const open = (project: string) => ui.press({ type: 'Button', key: `project-${project}` } as any)
+    expect(await ui.find({ type: 'Button', text: /Review/ } as any)).toBeFalsy() // hidden until a project is opened
+    await open('repo')
     expect(await shows('repo', 'on')).toBe(true) // its own setting
-    expect(await shows('admin', 'off')).toBe(true) // no run of admin has a slot; the setting for every project applies
+    await open('api')
     expect(await shows('api', 'off')).toBe(true) // slots, but no run yet
+    expect(await shows('repo', 'on')).toBe(false) // one project open at a time
+    await open('admin')
+    expect(await shows('admin', 'off')).toBe(true) // no run of admin has a slot; the setting for every project applies
 
     await ui.press({ type: 'Button', key: 'review-admin' } as any)
     const script = 'C:/npm/conveyor2-mcp/engine/lib/settings.js'
     expect(ran).toEqual(['admin-aaaaaa', 'admin-bbbbbb'].map(slug => [RUNNER.node, script, 'set', 'review', 'on', slug]))
     expect(await shows('admin', 'on')).toBe(true)
-    expect(await shows('repo', 'on')).toBe(true)
-    expect(await shows('api', 'off')).toBe(true)
+    expect(JSON.parse(FILES[SETTINGS]!)).toEqual({ review: false, projects: { 'shop-1': { review: true }, 'admin-aaaaaa': { review: true }, 'admin-bbbbbb': { review: true } } })
     expect(toasts.some(t => /^Review on for admin/.test(t))).toBe(true)
 
     // one checkout fails to save: the switch shows what is on disk, not what was asked
@@ -415,7 +419,7 @@ function addRuns(runs: [id: string, key: string, started: string, outcome: any, 
   }
 }
 
-test('Recent PRs: one row per ticket however often it was retried', async ($, on) => {
+test('PRs: one row per ticket however often it was retried', async ($, on) => {
   const removeRuns = addRuns([
     ['run-e', 'KB-1', '2026-12-10T05:00:00Z', { status: 'pr_opened', summary: 'cart fixed', pr_url: RECENT_MR }],
     // with run-e, more runs than the list has rows
@@ -430,7 +434,8 @@ test('Recent PRs: one row per ticket however often it was retried', async ($, on
     await $.command.run({ command: 'conveyor', args: '' } as any)
 
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-    expect(await ui.find({ type: 'Text', text: /^2 · 10 Dec$/ })).toBeTruthy()
+    expect(await ui.find({ type: 'Text', text: /^2 PRs$/ })).toBeTruthy()
+    await ui.press({ type: 'Button', key: 'project-shop' } as any)
     expect(await ui.find({ type: 'Text', text: /· 6 tries$/ })).toBeTruthy()
     expect(await ui.find({ type: 'Text', text: /crash/ })).toBeFalsy()
     expect(await ui.find({ type: 'Text', text: /^Needs help$/ })).toBeTruthy()
@@ -470,7 +475,7 @@ test('Ended without a PR: three tickets a project, checkouts of one repo togethe
   } finally { removeRuns() }
 })
 
-test('Recent PRs: the Open MR button opens the MR in the default browser, and says so when it cannot', async ($, on) => {
+test('PRs: the Open MR button opens the MR in the default browser, and says so when it cannot', async ($, on) => {
   const removeRuns = addRuns([['run-e', 'KB-1', '2026-12-10T05:00:00Z', { status: 'pr_opened', summary: 'cart fixed', pr_url: RECENT_MR }]])
   const ran: string[][] = []
   const toasts: string[] = []
@@ -484,6 +489,7 @@ test('Recent PRs: the Open MR button opens the MR in the default browser, and sa
     await $.command.run({ command: 'conveyor', args: '' } as any)
 
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    await ui.press({ type: 'Button', key: 'project-shop' } as any)
     await ui.press({ type: 'Button', key: 'open-pr-run-e' } as any)
     expect(ran).toEqual([['rundll32.exe', 'url.dll,FileProtocolHandler', RECENT_MR]])
     expect(toasts).toEqual([])
@@ -512,7 +518,7 @@ test('pageOf: three a page, the last page filled up, a page past the end is the 
   expect(pageOf(4, 9)).toEqual({ start: 1, end: 4, page: 1, pages: 2 })
 })
 
-test('Recent PRs: an open project pages through its PRs three at a time', async ($, on) => {
+test('PRs: an open project pages through its PRs three at a time', async ($, on) => {
   const removeRuns = addRuns([1, 2, 3, 4, 5, 6, 7].map((i): [string, string, string, any] =>
     [`run-p${i}`, `KB-${i}`, `2026-12-10T0${9 - i}:00:00Z`, { status: 'pr_opened', summary: `change ${i}`, pr_url: `https://github.com/a/x/pull/${i}` }]))
   try {
@@ -523,6 +529,7 @@ test('Recent PRs: an open project pages through its PRs three at a time', async 
     const button = async (key: string) => !!(await ui.find({ type: 'Button', key } as any))
     const range = async (text: RegExp) => !!(await ui.find({ type: 'Text', text }))
 
+    await ui.press({ type: 'Button', key: 'project-shop' } as any)
     expect(await range(/^1–3 of 7$/)).toBe(true)
     expect(await button('open-pr-run-p3')).toBe(true)
     expect(await button('open-pr-run-p4')).toBe(false)
@@ -545,7 +552,7 @@ test('Recent PRs: an open project pages through its PRs three at a time', async 
   } finally { removeRuns() }
 })
 
-test('Recent PRs: picking a project drops down its PRs, one project at a time', async ($, on) => {
+test('PRs: picking a project drops down its PRs, one project at a time', async ($, on) => {
   const opened = (n: number, extra = {}) => ({ status: 'pr_opened', summary: `change ${n}`, pr_url: `https://github.com/a/x/pull/${n}`, ...extra })
   const removeRuns = addRuns([
     ...[1, 2, 3].map((i): [string, string, string, any] => [`run-p${i}`, `KB-${i}`, `2026-12-10T0${9 - i}:00:00Z`, opened(i)]),
@@ -562,7 +569,9 @@ test('Recent PRs: picking a project drops down its PRs, one project at a time', 
 
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
     const has = async (id: string) => !!(await ui.find({ type: 'Button', key: `open-pr-${id}` } as any))
-    // the project with the latest PR starts open; three PRs fit without paging
+    // every project starts closed; three PRs fit without paging
+    expect(await has('run-p1')).toBe(false)
+    await ui.press({ type: 'Button', key: 'project-shop' } as any)
     for (const i of [1, 2, 3]) expect(await has(`run-p${i}`)).toBe(true)
     expect(await has('run-q1')).toBe(false)
     expect(await ui.find({ type: 'Button', key: 'prs-older' } as any)).toBeFalsy()

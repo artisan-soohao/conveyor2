@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased: one project list in the panel
+
+- **Projects and Recent PRs are one list**, the project with the latest PR first. Each row sums up its PRs and slots
+  (`6 PRs · 1 stuck`).
+- **Review shows only in an opened project**, above its PRs. Every project starts closed, and opening one closes the others.
+- **Running and waiting tickets come first**, above the projects, so an opened project does not push them down.
+
 ## Unreleased: one Update button in the panel
 
 - **Check is gone; Update does both.** One press looks for a newer commit and installs it, or says Conveyor is up to date.
