@@ -1,10 +1,13 @@
 # Changelog
 
-## Unreleased: why a slot is stuck, in the panel
+## Unreleased: why a slot is stuck, and slots inside each project, in the panel
 
 - **A stuck slot shows its root cause**: what stopped its run in the run's own words, or what kept a finished run from
   freeing the slot (`it has uncommitted changes`), with the step it ended at, how long ago, and what to do about it.
-- It shows in the opened project, above Review, and in All slots.
+- It shows in the opened project, above Review, and in the slots pane.
+- **The All slots button is gone.** A line at the top names any stuck slot, and See why opens its project. An opened project
+  sums up its slots and names the tickets at work in them. `/conveyor-slots` still lists every slot, stuck ones first.
+- **An opened project has more room** round its parts, its PRs and a stuck slot's cause.
 
 ## Unreleased: one project list in the panel
 
