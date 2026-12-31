@@ -582,19 +582,26 @@ const SLOT_COLOR = { free: 'success', busy: 'suggestion', held: 'warning', stale
 function causeBlock({ Box, Text }: any, cause: StuckCause, now: number) {
   const age = cause.endedAt ? ageText(cause.endedAt, now) : ''
   return (
-    <Box flexDirection="column">
-      <Text size="caption" bold color="error">Root cause</Text>
-      <Text size="caption" wrap="wrap">{cause.why}</Text>
-      {cause.ended && <Text dimColor size="caption" wrap="wrap">{cause.ended}{age ? ` · ${age} ago` : ''}</Text>}
-      <Text size="caption" bold>What to do</Text>
-      <Text size="caption" wrap="wrap">{cause.next}</Text>
+    <Box flexDirection="column" gap="sm">
+      <Box flexDirection="column">
+        <Text size="caption" bold color="error">Root cause</Text>
+        <Text size="caption" wrap="wrap">{cause.why}</Text>
+        {cause.ended && <Text dimColor size="caption" wrap="wrap">{cause.ended}{age ? ` · ${age} ago` : ''}</Text>}
+      </Box>
+      <Box flexDirection="column">
+        <Text size="caption" bold>What to do</Text>
+        <Text size="caption" wrap="wrap">{cause.next}</Text>
+      </Box>
     </Box>
   )
 }
 
-/* Each project with every slot: its state, task, stage, branch and why it is stuck. */
-function slotList({ Box, Text }: any, slots: SlotView[], now: number) {
-  const projects = [...new Set(slots.map(s => s.project))]
+const SLOT_ORDER: SlotView['status'][] = ['stale', 'held', 'busy', 'free', 'unused']
+
+/* Each project with every slot: its state, task, stage, branch and why it is stuck. Stuck slots, and projects with one, come first. */
+function slotList({ Box, Text }: any, all: SlotView[], now: number) {
+  const slots = [...all].sort((a, b) => SLOT_ORDER.indexOf(a.status) - SLOT_ORDER.indexOf(b.status))
+  const projects = [...new Set([...slots.filter(s => s.status === 'stale'), ...all].map(s => s.project))]
   return projects.map(p => {
     const mine = slots.filter(s => s.project === p)
     const usable = mine.filter(s => s.status !== 'unused')
@@ -675,7 +682,7 @@ export const register: Register = on => {
     return { text: notShown ? `Conveyor slots pane could not be shown: ${notShown}` : 'Conveyor slots pane opened.' }
   })
 
-  /* Every project's slots in one place: a pane of its own, opened by /conveyor-slots or the runs pane's All slots button. */
+  /* Every project's slots in one place: a pane of its own, opened by /conveyor-slots. */
   on('ui.render', { component: 'Pane', requestId: SLOTS_PANE }, async ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
     const slots = await read($, slotsAtom)
@@ -813,7 +820,7 @@ export const register: Register = on => {
       const isOpened = r.outcome === 'pr_opened'
       const what = r.title || r.text || r.summary
       return (
-        <Box key={`pr-${r.id}`} flexDirection="column" paddingX={1} borderStyle="round" borderDimColor>
+        <Box key={`pr-${r.id}`} flexDirection="column" paddingX="sm" paddingY="sm" gap="xs" borderStyle="round" borderDimColor>
           <Box flexDirection="row" justifyContent="space-between" gap={1}>
             <Text bold wrap="truncate-end">{r.key}</Text>
             <Text size="caption" color={!isOpened ? 'error' : r.openItems ? 'warning' : 'success'}>
@@ -848,7 +855,7 @@ export const register: Register = on => {
       const go = (page: number) => () => update($, prPageAtom, () => ({ project: g.title, page }))
       const keepsOpenLine = isPaged && g.rows.some(r => r.openItems)
       return (
-        <Box flexDirection="column">
+        <Box flexDirection="column" gap="sm">
           {g.rows.slice(at.start, at.end).map(r => prRow(r, keepsOpenLine))}
           {isPaged && (
             <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
@@ -899,14 +906,55 @@ export const register: Register = on => {
       </Box>
     )
 
-    /* One row per project, the one with the latest PR first. Opening one puts a border round it, why any slot is stuck, its Review switch and its PRs, and closes the others. */
+    const toggleProject = (p: string) => async () => {
+      await update($, prPageAtom, () => ({ project: p, page: 0 }))
+      await update($, openProjectAtom, () => (p === openProject ? '' : p))
+    }
+
+    /* A line per project with a stuck slot, leading to it; none while no slot is stuck. */
+    const stuck = slots.filter(s => s.status === 'stale')
+    const stuckBlock = [...new Set(stuck.map(s => s.project))].map(p => {
+      const mine = stuck.filter(s => s.project === p)
+      return (
+        <Box key={`stuck-line-${p}`} flexDirection="row" justifyContent="space-between" alignItems="center" gap={1} paddingX={1} borderStyle="round" borderColor="error">
+          <Text size="caption" color="error" wrap="truncate-end">
+            {[`${mine.length} slot${mine.length === 1 ? '' : 's'} stuck`, mine.map(s => s.task || s.slot).join(', ')].join(' · ')}
+          </Text>
+          <Button key={`see-why-${p}`} label={p === openProject ? 'Close' : 'See why'} onPress={toggleProject(p)} />
+        </Box>
+      )
+    })
+
+    /* An opened project's slots: a dot and a count for each state, then a line for each slot at work. A stuck slot has its own block. */
+    const slotsRow = (mine: SlotView[]) => {
+      const byState = SLOT_ORDER.slice().reverse().flatMap(st => mine.filter(s => s.status === st))
+      const parts = ([['free', 'unused'], ['busy'], ['held'], ['stale']] as SlotView['status'][][])
+        .map(sts => ({ n: mine.filter(s => sts.includes(s.status)).length, label: SLOT_LABEL[sts[0]!].toLowerCase() }))
+        .filter(x => x.n).map(x => `${x.n} ${x.label}`)
+      return (
+        <Box flexDirection="column">
+          <Box flexDirection="row" justifyContent="space-between" gap={1}>
+            <Text size="caption">Slots</Text>
+            <Text size="caption">
+              {byState.map(s => <Text color={SLOT_COLOR[s.status === 'unused' ? 'free' : s.status]}>●</Text>)}
+              <Text dimColor> {parts.join(' · ') || 'None yet'}</Text>
+            </Text>
+          </Box>
+          {mine.filter(s => s.status === 'busy' || s.status === 'held').map(s => (
+            <Box flexDirection="row" justifyContent="space-between" gap={1}>
+              <Text dimColor size="caption" wrap="truncate-end">{[s.slot, s.task, STEPS[stepIndex(s.stage)]?.label].filter(Boolean).join(' · ')}</Text>
+              <Text size="caption" color={SLOT_COLOR[s.status]}>{s.status === 'held' ? 'Waiting for approval' : SLOT_LABEL[s.status]}</Text>
+            </Box>
+          ))}
+        </Box>
+      )
+    }
+
+    /* One row per project, the one with the latest PR first. Opening one puts a border round it, its slots and why any is stuck, its Review switch and its PRs, and closes the others. */
     const projects = [...new Set([...prGroups.map(g => g.title), ...slots.map(s => s.project), ...reviews.map(r => r.project)])]
     const projectsBlock = projects.length > 0 && (
       <Box flexDirection="column" gap={1}>
-        <Box flexDirection="row" justifyContent="space-between">
-          <Text bold>Projects</Text>
-          {slots.length > 0 && <Button key="all-slots" label="All slots" onPress={() => openPane($, 'All slots', SLOTS_PANE, SLOTS_TITLE)} />}
-        </Box>
+        <Text bold>Projects</Text>
         {projects.map(p => {
           const isOpen = p === openProject
           const prs = prGroups.find(g => g.title === p)
@@ -919,16 +967,13 @@ export const register: Register = on => {
             ...(inUse.length ? inUse : mine.length ? [`${count('free', 'unused')} free`] : []),
           ]
           return (
-            <Box key={`project-row-${p}`} flexDirection="column" {...(isOpen ? { paddingX: 1, borderStyle: 'round', borderColor: 'suggestion' } : {})}>
+            <Box key={`project-row-${p}`} flexDirection="column" {...(isOpen ? { paddingX: 'md', paddingY: 'sm', gap: 'md', borderStyle: 'round', borderColor: 'suggestion' } : {})}>
               <Box flexDirection="row" justifyContent="space-between" gap={1}>
-                <Button key={`project-${p}`} plain label={`${isOpen ? '▾' : '▸'} ${p}`} onPress={async () => {
-                  await update($, prPageAtom, () => ({ project: p, page: 0 }))
-                  await update($, openProjectAtom, () => (isOpen ? '' : p))
-                }} />
+                <Button key={`project-${p}`} plain label={`${isOpen ? '▾' : '▸'} ${p}`} onPress={toggleProject(p)} />
                 <Text size="caption" color={count('stale') ? 'error' : undefined} dimColor={!count('stale')}>{sum.join(' · ')}</Text>
               </Box>
               {isOpen && mine.map(s => s.cause && (
-                <Box key={`stuck-${p}-${s.slot}`} flexDirection="column" paddingX={1} borderStyle="round" borderColor="error">
+                <Box key={`stuck-${p}-${s.slot}`} flexDirection="column" paddingX="sm" paddingY="sm" gap="sm" borderStyle="round" borderColor="error">
                   <Box flexDirection="row" justifyContent="space-between" gap={1}>
                     <Text size="caption" bold wrap="truncate-end">{s.slot}{s.task ? ` · ${s.task}` : ''}</Text>
                     <Text size="caption" color="error">{SLOT_LABEL.stale}</Text>
@@ -936,6 +981,7 @@ export const register: Register = on => {
                   {causeBlock({ Box, Text }, s.cause, now)}
                 </Box>
               ))}
+              {isOpen && slotsRow(mine)}
               {isOpen && review && (
                 <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
                   <Text size="caption">Code review</Text>
@@ -957,6 +1003,7 @@ export const register: Register = on => {
         </Text>
         {updateBlock}
         {runs.length === 0 && <Text dimColor>No Conveyor runs yet. Start one with conveyor_start.</Text>}
+        {stuckBlock}
         {[...waiting, ...active].map(card)}
         {projectsBlock}
         {noPr.length > 0 && (

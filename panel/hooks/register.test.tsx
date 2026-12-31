@@ -48,6 +48,20 @@ const DIRS: Record<string, string[]> = { [ROOT]: ['shop-1'], [P]: ['run-a', 'run
 
 const norm = (p: string) => p.replace(/\\/g, '/')
 
+/* For tests that press and look many times: the usual 5 s runs out when the computer is busy. */
+const SLOW = { timeoutMs: 15000 }
+
+/* Every Text of a drawn tree, in order: one look at the pane instead of a lookup per text. */
+const kidsOf = (n: any): any[] => [n?.children ?? n?.props?.children].flat(Infinity).filter(c => c != null && typeof c !== 'boolean')
+const textOf = (n: any): string => typeof n === 'object' ? kidsOf(n).map(textOf).join('') : String(n)
+const textsOf = (n: any): string[] => typeof n !== 'object' ? [] : n.type === 'Text' ? [textOf(n)] : kidsOf(n).flatMap(textsOf)
+
+/* One look at a mounted pane: its texts, and any element by key. */
+const look = async (ui: any) => {
+  const tree = await ui.drawn()
+  return { texts: textsOf(tree), node: (key: string) => nodeOf(tree, key) }
+}
+
 /* The element with this key in a drawn tree, props and all. */
 const nodeOf = (n: any, key: string): any => n?.props?.key === key || n?.key === key ? n
   : [n?.props?.children, n?.children].flat(Infinity).reduce((hit: any, c: any) => hit ?? (c && typeof c === 'object' ? nodeOf(c, key) : undefined), undefined)
@@ -78,7 +92,7 @@ function fakeDisk(on: any, approved: string[] = [], uiOpen: (...a: any[]) => any
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
 }
 
-test('the pane shows a running run with its stage and latest actions', async ($, on) => {
+test('the pane shows a running run with its stage and latest actions', SLOW, async ($, on) => {
   fakeDisk(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.command.run({ command: 'conveyor', args: '' } as any)
@@ -110,7 +124,7 @@ test('the runs pane sums up each project\'s PRs and slots in one line', async ($
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Button', text: /^▸ repo$/ } as any)).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /^No PRs yet · 1 busy · 1 held · 2 stuck$/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Button', text: /^All slots$/ } as any)).toBeTruthy()
+  expect(await ui.find({ type: 'Button', text: /^All slots$/ } as any)).toBeFalsy()
   await ui.unmount()
 })
 
@@ -130,6 +144,55 @@ test('/conveyor-slots opens a pane with every slot of every project', async ($, 
   expect(await ui.find({ type: 'Text', text: /^Free$/ })).toBeTruthy()
   expect((await ui.findAll({ type: 'Text', text: /^Root cause$/ })).length).toBe(2)
   await ui.unmount()
+})
+
+test('/conveyor-slots lists stuck slots first and free ones last', async ($, on) => {
+  fakeDisk(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'conveyor-slots', args: '' } as any)
+
+  const ui = await $.ui.mount({ ...PANE, requestId: 'conveyor-slots', props: { ...PANE.props, title: 'Conveyor slots' }, surface: 'desktop' })
+  const order = textsOf(await ui.drawn()).filter(t => /^(Busy|Held|Stuck|Free)$/.test(t))
+  expect(order).toEqual(['Stuck', 'Stuck', 'Held', 'Busy', 'Free'])
+  await ui.unmount()
+})
+
+test('a stuck slot has a line at the top that opens its project, where its slots show', async ($, on) => {
+  fakeDisk(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'conveyor', args: '' } as any)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const closed = textsOf(await ui.drawn())
+  expect(closed).toContain('2 slots stuck · KB-700, KB-418')
+  expect(closed).not.toContain('Slots')
+  await ui.press({ type: 'Button', key: 'see-why-repo' } as any)
+  const tree = await ui.drawn()
+  const opened = textsOf(tree)
+  expect(opened).toContain('Root cause')
+  expect(opened).toContain('●●●●● 1 free · 1 busy · 1 held · 2 stuck')
+  expect(opened).toContain('slot-1 · KB-783 · Build') // at work: named, with its step
+  expect(opened).toContain('Waiting for approval')
+  expect(nodeOf(tree, 'see-why-repo').props.label).toBe('Close')
+  await ui.press({ type: 'Button', key: 'see-why-repo' } as any)
+  expect(textsOf(await ui.drawn())).not.toContain('Root cause')
+  await ui.unmount()
+})
+
+test('no line shows at the top while no slot is stuck', async ($, on) => {
+  const state = FILES[`${SL}/state.json`]!
+  FILES[`${SL}/state.json`] = JSON.stringify({ slots: { 'slot-1': JSON.parse(state).slots['slot-1'], 'slot-5': { status: 'free' } } })
+  try {
+    fakeDisk(on)
+    await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+    await $.command.run({ command: 'conveyor', args: '' } as any)
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    const tree = await ui.drawn()
+    expect(nodeOf(tree, 'project-repo')).toBeTruthy()
+    expect(nodeOf(tree, 'see-why-repo')).toBeFalsy()
+    expect(textsOf(tree).some(t => /stuck/.test(t))).toBe(false)
+    await ui.unmount()
+  } finally { FILES[`${SL}/state.json`] = state }
 })
 
 test('a stuck slot shows its root cause inside its opened project', async ($, on) => {
@@ -185,7 +248,7 @@ test('lostReason: a run whose launcher stopped reporting is over; a live or rece
   expect(lostReason({ ...run, started_at: '2026-12-11T14:40:16Z' }, null, 120, now)).toMatch(/Past its 120-minute limit/)
 })
 
-test('a run whose launcher died shows as interrupted at its last stage, and its slot as stuck, not busy', async ($, on) => {
+test('a run whose launcher died shows as interrupted at its last stage, and its slot as stuck, not busy', SLOW, async ($, on) => {
   const writes: string[] = []
   fakeDisk(on, writes)
   on('fs.write', (_: any, e: any) => { writes.push(e.path); return { value: undefined } })
@@ -375,7 +438,7 @@ function addProjects() {
   }
 }
 
-test('Review shows only in an opened project, and one press changes that project alone, in all its checkouts', async ($, on) => {
+test('Review shows only in an opened project, and one press changes that project alone, in all its checkouts', SLOW, async ($, on) => {
   const removeProjects = addProjects()
   FILES[UPD] = JSON.stringify({ installed_sha: A, available_sha: A, checked_at: Date.now(), runner: RUNNER })
   FILES[SETTINGS] = JSON.stringify({ review: false, projects: { 'shop-1': { review: true } } })
@@ -458,7 +521,7 @@ function addRuns(runs: [id: string, key: string, started: string, outcome: any, 
   }
 }
 
-test('PRs: one row per ticket however often it was retried', async ($, on) => {
+test('PRs: one row per ticket however often it was retried', SLOW, async ($, on) => {
   const removeRuns = addRuns([
     ['run-e', 'KB-1', '2026-12-10T05:00:00Z', { status: 'pr_opened', summary: 'cart fixed', pr_url: RECENT_MR }],
     // with run-e, more runs than the list has rows
@@ -487,7 +550,7 @@ test('PRs: one row per ticket however often it was retried', async ($, on) => {
   } finally { removeRuns() }
 })
 
-test('Ended without a PR: three tickets a project, checkouts of one repo together, a waiting plan never hidden', async ($, on) => {
+test('Ended without a PR: three tickets a project, checkouts of one repo together, a waiting plan never hidden', SLOW, async ($, on) => {
   const failed = (summary: string) => ({ status: 'needs_help', summary })
   const removeRuns = addRuns([
     ...[1, 2, 3, 4].map((i): [string, string, string, any] => [`run-s${i}`, `KB-${i}`, `2026-12-10T0${9 - i}:00:00Z`, failed(`shop ticket ${i}`)]),
@@ -557,7 +620,7 @@ test('pageOf: three a page, the last page filled up, a page past the end is the 
   expect(pageOf(4, 9)).toEqual({ start: 1, end: 4, page: 1, pages: 2 })
 })
 
-test('PRs: an open project pages through its PRs three at a time', async ($, on) => {
+test('PRs: an open project pages through its PRs three at a time', SLOW, async ($, on) => {
   const removeRuns = addRuns([1, 2, 3, 4, 5, 6, 7].map((i): [string, string, string, any] =>
     [`run-p${i}`, `KB-${i}`, `2026-12-10T0${9 - i}:00:00Z`, { status: 'pr_opened', summary: `change ${i}`, pr_url: `https://github.com/a/x/pull/${i}` }]))
   try {
@@ -565,40 +628,41 @@ test('PRs: an open project pages through its PRs three at a time', async ($, on)
     await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
     await $.command.run({ command: 'conveyor', args: '' } as any)
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-    const button = async (key: string) => !!(await ui.find({ type: 'Button', key } as any))
-    const range = async (text: RegExp) => !!(await ui.find({ type: 'Text', text }))
-    const isDim = async (key: string) => !!nodeOf(await ui.drawn(), key).props.dimColor
+    const press = (key: string) => ui.press({ type: 'Button', key } as any)
+    const page = async () => {
+      const { texts, node } = await look(ui)
+      return {
+        range: texts.find(t => /^\d+–\d+ of \d+$/.test(t)),
+        prs: [1, 2, 3, 4, 5, 6, 7].filter(i => node(`open-pr-run-p${i}`)),
+        dim: ['prs-newer', 'prs-older'].filter(key => node(key).props.dimColor),
+      }
+    }
 
-    await ui.press({ type: 'Button', key: 'project-shop' } as any)
-    expect(await range(/^1–3 of 7$/)).toBe(true)
-    expect(await button('open-pr-run-p3')).toBe(true)
-    expect(await button('open-pr-run-p4')).toBe(false)
     // both buttons always show; at an end of the list one is dim and does nothing
-    expect([await isDim('prs-newer'), await isDim('prs-older')]).toEqual([true, false])
-    await ui.press({ type: 'Button', key: 'prs-newer' } as any)
-    expect(await range(/^1–3 of 7$/)).toBe(true)
-    await ui.press({ type: 'Button', key: 'prs-older' } as any)
-    expect([await isDim('prs-newer'), await isDim('prs-older')]).toEqual([false, false])
-    expect(await range(/^4–6 of 7$/)).toBe(true)
-    expect(await button('open-pr-run-p3')).toBe(false)
-    await ui.press({ type: 'Button', key: 'prs-older' } as any)
-    expect(await range(/^5–7 of 7$/)).toBe(true)
-    expect(await button('open-pr-run-p7')).toBe(true)
-    expect([await isDim('prs-newer'), await isDim('prs-older')]).toEqual([false, true])
-    await ui.press({ type: 'Button', key: 'prs-older' } as any)
-    expect(await range(/^5–7 of 7$/)).toBe(true)
-    await ui.press({ type: 'Button', key: 'prs-newer' } as any)
-    expect(await range(/^4–6 of 7$/)).toBe(true)
+    const first = { range: '1–3 of 7', prs: [1, 2, 3], dim: ['prs-newer'] }
+    await press('project-shop')
+    expect(await page()).toEqual(first)
+    await press('prs-newer')
+    expect(await page()).toEqual(first)
+    await press('prs-older')
+    expect(await page()).toEqual({ range: '4–6 of 7', prs: [4, 5, 6], dim: [] })
+    await press('prs-older')
+    const last = { range: '5–7 of 7', prs: [5, 6, 7], dim: ['prs-older'] }
+    expect(await page()).toEqual(last)
+    await press('prs-older')
+    expect(await page()).toEqual(last)
+    await press('prs-newer')
+    expect((await page()).range).toBe('4–6 of 7')
     // closed and opened again, it starts at the newest
-    await ui.press({ type: 'Button', key: 'project-shop' } as any)
-    expect(await button('prs-older')).toBe(false)
-    await ui.press({ type: 'Button', key: 'project-shop' } as any)
-    expect(await range(/^1–3 of 7$/)).toBe(true)
+    await press('project-shop')
+    expect((await look(ui)).node('prs-older')).toBeFalsy()
+    await press('project-shop')
+    expect(await page()).toEqual(first)
     await ui.unmount()
   } finally { removeRuns() }
 })
 
-test('PRs: picking a project drops down its PRs, one project at a time', async ($, on) => {
+test('PRs: picking a project drops down its PRs, one project at a time', SLOW, async ($, on) => {
   const opened = (n: number, extra = {}) => ({ status: 'pr_opened', summary: `change ${n}`, pr_url: `https://github.com/a/x/pull/${n}`, ...extra })
   const removeRuns = addRuns([
     ...[1, 2, 3].map((i): [string, string, string, any] => [`run-p${i}`, `KB-${i}`, `2026-12-10T0${9 - i}:00:00Z`, opened(i)]),
@@ -614,33 +678,32 @@ test('PRs: picking a project drops down its PRs, one project at a time', async (
     await $.command.run({ command: 'conveyor', args: '' } as any)
 
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-    const has = async (id: string) => !!(await ui.find({ type: 'Button', key: `open-pr-${id}` } as any))
-    // an opened project is wrapped in a border, with its PRs inside
-    const wraps = async (project: string, id: string) => {
-      const box = nodeOf(await ui.drawn(), `project-row-${project}`)
-      return box?.props?.borderStyle === 'round' && JSON.stringify(box).includes(`open-pr-${id}`)
-    }
-    // every project starts closed; three PRs fit without paging
-    expect(await has('run-p1')).toBe(false)
-    expect(await wraps('shop', 'run-p1')).toBe(false)
-    await ui.press({ type: 'Button', key: 'project-shop' } as any)
-    expect(await wraps('shop', 'run-p1')).toBe(true)
-    expect(nodeOf(await ui.drawn(), 'project-row-admin').props?.borderStyle).toBe(undefined)
-    for (const i of [1, 2, 3]) expect(await has(`run-p${i}`)).toBe(true)
-    expect(await has('run-q1')).toBe(false)
-    expect(await ui.find({ type: 'Button', key: 'prs-older' } as any)).toBeFalsy()
+    const press = (key: string) => ui.press({ type: 'Button', key } as any)
+    const shown = (node: (key: string) => any) => ['run-p1', 'run-p2', 'run-p3', 'run-q1', 'run-r4'].filter(id => node(`open-pr-${id}`))
 
-    await ui.press({ type: 'Button', key: 'project-admin' } as any)
-    expect(await has('run-p1')).toBe(false)
-    expect(await has('run-q1')).toBe(true)
-    expect(await has('run-r4')).toBe(true)
-    expect(await ui.find({ type: 'Text', text: /^Encrypt staff rows$/ })).toBeTruthy()
-    expect(await ui.find({ type: 'Text', text: /^Open items$/ })).toBeTruthy()
-    expect(await ui.find({ type: 'Text', text: /BM copy untested/ })).toBeTruthy()
+    // every project starts closed
+    const closed = await look(ui)
+    expect(shown(closed.node)).toEqual([])
+    expect(closed.node('project-row-shop').props?.borderStyle).toBe(undefined)
 
-    await ui.press({ type: 'Button', key: 'project-admin' } as any)
-    expect(await has('run-q1')).toBe(false)
-    expect(await has('run-p1')).toBe(false)
+    // an opened project is wrapped in a border, with its PRs inside; three PRs fit without paging
+    await press('project-shop')
+    const shop = await look(ui)
+    expect(shown(shop.node)).toEqual(['run-p1', 'run-p2', 'run-p3'])
+    expect(shop.node('project-row-shop').props.borderStyle).toBe('round')
+    expect(nodeOf(shop.node('project-row-shop'), 'open-pr-run-p1')).toBeTruthy()
+    expect(shop.node('project-row-admin').props?.borderStyle).toBe(undefined)
+    expect(shop.node('prs-older')).toBeFalsy()
+
+    await press('project-admin')
+    const admin = await look(ui)
+    expect(shown(admin.node)).toEqual(['run-q1', 'run-r4'])
+    expect(admin.texts).toContain('Encrypt staff rows')
+    expect(admin.texts).toContain('Open items')
+    expect(admin.texts.some(t => /BM copy untested/.test(t))).toBe(true)
+
+    await press('project-admin')
+    expect(shown((await look(ui)).node)).toEqual([])
     await ui.unmount()
   } finally { removeRuns(); delete FILES[`${P}/run-q1/ticket.txt`] }
 })
