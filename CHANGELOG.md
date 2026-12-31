@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased: review per project, a shorter PR list, no Refresh button in the panel
+
+- **Review is switched per project.** The panel's `Review: on/off` for every project is gone; each row under Projects has
+  its own switch, which covers all checkouts of that repo (`Review: mixed` when they differ). It writes
+  `"projects": { "<slug>": { "review": … } }` in `~/.conveyor2/settings.json`. A project never switched still follows the
+  file's `"review"` for every project, so nothing changes until a switch is pressed.
+- **An open project shows three PRs at a time**, with Newer / Older for the rest, so a long list no longer makes the
+  whole panel long. (The desktop app cannot scroll one part of a pane.)
+- **No Refresh button** in the runs and slots panes: both already read the disk every 3 seconds.
+
 ## Unreleased: browse recent PRs by project in the panel
 
 - **Recent PRs lists projects**, the one with the latest PR first, each with its PR count and latest date. Pressing one

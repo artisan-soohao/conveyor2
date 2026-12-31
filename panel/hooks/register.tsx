@@ -1,11 +1,11 @@
 import { atom, read, update } from 'claude-code'
 /* Read-only for runs: this pane displays them and never approves, stops or changes one.
- * Its actions are Conveyor's own update (the Update button), the Review switch, which
+ * Its actions are Conveyor's own update (the Update button), each project's Review switch, which
  * writes ~/.conveyor2/settings.json (every run re-reads it before each review round), and
  * Open PR / Open MR, which opens a finished run's pull request in the default browser. */
 import type { Register } from 'claude-code'
 
-import type { Expanded, RunView, SlotView, UpdateView } from '../types'
+import type { Expanded, PrPage, ProjectReview, RunView, SlotView, UpdateView } from '../types'
 
 const PANE = 'conveyor-runs'
 const TITLE = 'Conveyor'
@@ -13,6 +13,8 @@ const SLOTS_PANE = 'conveyor-slots'
 const SLOTS_TITLE = 'Conveyor slots'
 const POLL_MS = 3000
 const SHOWN_PER_PROJECT = 3
+/* PRs an open project shows at once. Desktop cannot scroll one Box of a pane, so Newer / Older move through the rest. */
+const PRS_PER_PAGE = 3
 const LOG_KEEP = 20
 const TAIL_BYTES = 24 * 1024
 
@@ -21,9 +23,11 @@ const slotsAtom = atom({ plugin: 'conveyor-panel', key: 'slots' } as const, [] a
 const expandedAtom = atom({ plugin: 'conveyor-panel', key: 'expanded' } as const, {} as Expanded, { shape: 'expanded-1' })
 const checkedAtom = atom({ plugin: 'conveyor-panel', key: 'checkedAt' } as const, 0, { shape: 'checked-1' })
 const updateAtom = atom({ plugin: 'conveyor-panel', key: 'update' } as const, null as UpdateView | null, { shape: 'update-1' })
-const reviewAtom = atom({ plugin: 'conveyor-panel', key: 'review' } as const, true as boolean, { shape: 'review-1' })
+const reviewAtom = atom({ plugin: 'conveyor-panel', key: 'review' } as const, [] as ProjectReview[], { shape: 'review-2' })
 /* The project whose PRs are dropped down: null until one is picked (the latest opens), '' when closed. */
 const openProjectAtom = atom({ plugin: 'conveyor-panel', key: 'openProject' } as const, null as string | null, { shape: 'open-project-1' })
+/* How far the open project's PRs are paged; another project starts at its newest again. */
+const prPageAtom = atom({ plugin: 'conveyor-panel', key: 'prPage' } as const, { project: '', page: 0 } as PrPage, { shape: 'pr-page-1' })
 const noPrOpenAtom = atom({ plugin: 'conveyor-panel', key: 'noPrOpen' } as const, false as boolean, { shape: 'no-pr-open-1' })
 const updateBusyAtom = atom({ plugin: 'conveyor-panel', key: 'updateBusy' } as const, '' as '' | 'check' | 'install', { shape: 'update-busy-1' })
 
@@ -53,13 +57,21 @@ export const updateView = (s: any, now: number): UpdateView | null => {
   }
 }
 
-/* Mirror of reviewEnabled() in engine/lib/settings.js for every project: on unless switched off. */
-export const reviewOn = (s: any): boolean => {
-  const v = s && s.review
+/* Mirror of flag() and reviewEnabled() in engine/lib/settings.js: a project's own setting, else the one for every project, else on. */
+const flag = (v: any): boolean | undefined => {
   if (typeof v === 'boolean') return v
   if (v && typeof v === 'object' && typeof v.enabled === 'boolean') return v.enabled
-  if (v === 'off') return false
-  return true
+  return v === 'on' ? true : v === 'off' ? false : undefined
+}
+export const reviewOn = (s: any, slug: string): boolean =>
+  flag(s?.projects?.[slug]?.review) ?? flag(s?.review) ?? true
+
+/* The rows of one page, newest first. The last page is filled up from the one before, so the list keeps its height. */
+export const pageOf = (total: number, page: number): { start: number; end: number; page: number; pages: number } => {
+  const pages = Math.max(1, Math.ceil(total / PRS_PER_PAGE))
+  const at = Math.min(Math.max(0, page), pages - 1)
+  const start = Math.max(0, Math.min(at * PRS_PER_PAGE, total - PRS_PER_PAGE))
+  return { start, end: Math.min(total, start + PRS_PER_PAGE), page: at, pages }
 }
 
 /* The settings CLI beside the updater: <pkg>/mcp/autoupdate.js → <pkg>/engine/lib/settings.js. */
@@ -362,6 +374,28 @@ export const slotStatus = (
   return { status: 'stale', note: `Its run ${run.state === 'interrupted' ? 'was interrupted' : 'ended'}${outcome ? ` (${outcome})` : ''} but the slot was not released.` }
 }
 
+/* What the newest run with a config says of its project (runs/ also holds non-run folders such as tickets/); null with no such run. */
+async function projectInfo($: any, runsRoot: string, dirName: string): Promise<{ name: string | null; slug: string | null; slotCount: number } | null> {
+  const runDirs = (await $.fs.list(`${runsRoot}/${dirName}`).catch(() => []))
+    .filter((d: any) => d.kind === 'dir').map((d: any) => d.name).sort().reverse()
+  for (const d of runDirs) {
+    const dir = `${runsRoot}/${dirName}/${d}`
+    const cfg = await readJson($, `${dir}/resolved-config.json`)
+    if (!cfg) continue
+    const run = await readJson($, `${dir}/run.json`)
+    const count = cfg.workspace && cfg.workspace.slots && cfg.workspace.slots.count
+    return {
+      name: run && run.repo ? projectName(run.repo) : null,
+      slug: (cfg.project && cfg.project.slug) || null,
+      slotCount: Number.isFinite(count) ? count : 0,
+    }
+  }
+  return null
+}
+
+/* A project with no run yet goes by its folder: the repo's name and a hash of its path. */
+const folderProject = (dirName: string) => dirName.replace(/-[0-9a-f]{6}$/, '')
+
 /* Every project's slot pool, live from disk: claimed slots joined to their run, plus capacity not created yet. */
 async function scanSlots($: any): Promise<SlotView[]> {
   const home = (await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))
@@ -376,21 +410,9 @@ async function scanSlots($: any): Promise<SlotView[]> {
     const slots: Record<string, any> = (state && state.slots) || {}
 
     // Project name and pool size come from the project's latest run; with no run yet, fall back to the folder.
-    let name = String(proj.name).replace(/-[0-9a-f]{6}$/, '')
-    let count = Object.keys(slots).length
-    const runDirs = (await $.fs.list(`${runsRoot}/${proj.name}`).catch(() => []))
-      .filter((d: any) => d.kind === 'dir').map((d: any) => d.name).sort().reverse()
-    // Newest run folder that has a config (runs/ also holds non-run folders such as tickets/).
-    for (const d of runDirs) {
-      const dir = `${runsRoot}/${proj.name}/${d}`
-      const cfg = await readJson($, `${dir}/resolved-config.json`)
-      if (!cfg) continue
-      const c = cfg.workspace && cfg.workspace.slots && cfg.workspace.slots.count
-      if (Number.isFinite(c)) count = Math.max(count, c)
-      const run = await readJson($, `${dir}/run.json`)
-      if (run && run.repo) name = fwd(run.repo).replace(/\/+$/, '').split('/').pop() || name
-      break
-    }
+    const info = await projectInfo($, runsRoot, proj.name)
+    const name = (info && info.name) || folderProject(proj.name)
+    const count = Math.max(Object.keys(slots).length, info ? info.slotCount : 0)
 
     const names = Object.keys(slots).sort()
     for (const slot of names) {
@@ -439,23 +461,44 @@ async function runUpdater($: any, cmd: 'check' | 'install'): Promise<any> {
   }
 }
 
-async function scanReview($: any): Promise<boolean> {
+/* Review per project, for every project with a run or a slot. Checkouts of one repo share a switch, as they share a row. */
+async function scanReview($: any): Promise<ProjectReview[]> {
   const home = (await $.env.get('USERPROFILE')) || (await $.env.get('HOME'))
-  return reviewOn(home ? await readJson($, `${sep(fwd(home))}/.conveyor2/settings.json`) : null)
+  if (!home) return []
+  const base = `${sep(fwd(home))}/.conveyor2`
+  const dirs = async (root: string): Promise<string[]> =>
+    (await $.fs.list(root).catch(() => [])).filter((d: any) => d.kind === 'dir').map((d: any) => d.name)
+  const withSlots = await dirs(`${base}/slots`)
+  const settings = await readJson($, `${base}/settings.json`)
+  const found = new Map<string, string[]>()
+  for (const dirName of new Set([...withSlots, ...(await dirs(`${base}/runs`))])) {
+    const info = await projectInfo($, `${base}/runs`, dirName)
+    if (!info && !withSlots.includes(dirName)) continue
+    const project = (info && info.name) || folderProject(dirName)
+    found.set(project, [...(found.get(project) || []), (info && info.slug) || dirName])
+  }
+  return [...found].map(([project, slugs]) => {
+    const on = slugs.filter(slug => reviewOn(settings, slug)).length
+    return { project, slugs, review: on === slugs.length ? 'on' : on === 0 ? 'off' : 'mixed' }
+  })
 }
 
-/* Switch review for every project; runs in flight pick it up at their next review round. */
-async function setReview($: any, on: boolean) {
+/* Switch review for one project, all its checkouts; its runs in flight pick it up at their next review round. */
+async function setReview($: any, p: ProjectReview, on: boolean) {
   const u = await read($, updateAtom)
   if (!u || !u.runner) { $.ui.toast('Restart Claude once so the panel can change Conveyor settings, then try again.'); return }
   try {
-    const r = await $.process.run([u.runner.node, settingsScript(u.runner.script), 'set', 'review', on ? 'on' : 'off'], { timeoutMs: 30000 })
-    if (r.exitCode !== 0) throw new Error((r.stderr || r.stdout || `exit ${r.exitCode}`).trim())
-    await update($, reviewAtom, () => on)
-    $.ui.toast(on ? 'Review on: runs review from their next round.' : 'Review off: runs skip review from their next round; PRs open as drafts.')
+    for (const slug of p.slugs) {
+      const r = await $.process.run([u.runner.node, settingsScript(u.runner.script), 'set', 'review', on ? 'on' : 'off', slug], { timeoutMs: 30000 })
+      if (r.exitCode !== 0) throw new Error((r.stderr || r.stdout || `exit ${r.exitCode}`).trim())
+    }
+    $.ui.toast(on ? `Review on for ${p.project}: its runs review from their next round.` : `Review off for ${p.project}: its runs skip review from their next round; PRs open as drafts.`)
   } catch (err: any) {
-    $.ui.toast(`Review switch not saved: ${String((err && err.message) || err).slice(0, 200)}`)
+    $.ui.toast(`Review switch for ${p.project} not saved: ${String((err && err.message) || err).slice(0, 200)}`)
   }
+  // From disk, so the switch shows what was saved even when a checkout failed.
+  const saved = await scanReview($).catch(() => null)
+  if (saved) await update($, reviewAtom, () => saved)
 }
 
 async function checkForUpdate($: any) {
@@ -481,7 +524,7 @@ async function refresh($: any) {
       }
     }
     const rev = await scanReview($).catch(() => null)
-    if (rev !== null && rev !== (await read($, reviewAtom))) await update($, reviewAtom, () => rev)
+    if (rev && JSON.stringify(rev) !== JSON.stringify(await read($, reviewAtom))) await update($, reviewAtom, () => rev)
     const next = await scan($).catch(() => null)
     if (next) {
       const prev = await read($, runsAtom)
@@ -585,7 +628,7 @@ export const register: Register = on => {
 
   /* Every project's slots in one place: a pane of its own, opened by /conveyor-slots or the runs pane's All slots button. */
   on('ui.render', { component: 'Pane', requestId: SLOTS_PANE }, async ($, e) => {
-    const { Box, Text, Button } = $.ui.resolve(e)
+    const { Box, Text } = $.ui.resolve(e)
     const slots = await read($, slotsAtom)
     const checkedAt = await read($, checkedAtom)
     const now = checkedAt || Date.now()
@@ -593,13 +636,10 @@ export const register: Register = on => {
     const projects = [...new Set(slots.map(s => s.project))]
     return (
       <Box flexDirection="column" gap={1}>
-        <Box flexDirection="row" justifyContent="space-between">
-          <Text dimColor size="caption">
-            {projects.length} project{projects.length === 1 ? '' : 's'} · {free} of {slots.length} slots free
-            {checkedAt ? ` · checked ${new Date(checkedAt).toTimeString().slice(0, 8)}` : ''}
-          </Text>
-          <Button key="refresh-slots" label="Refresh" onPress={() => refresh($)} />
-        </Box>
+        <Text dimColor size="caption">
+          {projects.length} project{projects.length === 1 ? '' : 's'} · {free} of {slots.length} slots free
+          {checkedAt ? ` · checked ${new Date(checkedAt).toTimeString().slice(0, 8)}` : ''}
+        </Text>
         {projects.length === 0 && <Text dimColor>No project has a slot yet. A project's slots appear after its first run.</Text>}
         {slotList({ Box, Text }, slots, now)}
       </Box>
@@ -717,8 +757,9 @@ export const register: Register = on => {
       )
     }
 
-    /* A ticket with a PR. A newer try that ended badly shows its outcome instead of the PR's. */
-    const prRow = (r: RunView) => {
+    /* A ticket with a PR. A newer try that ended badly shows its outcome instead of the PR's.
+     * keepsOpenLine leaves the open-items line in place when empty, so paging does not move the buttons. */
+    const prRow = (r: RunView, keepsOpenLine: boolean) => {
       const pr = prName(r.prUrl!)
       const isOpened = r.outcome === 'pr_opened'
       const what = r.title || r.text || r.summary
@@ -731,7 +772,7 @@ export const register: Register = on => {
             </Text>
           </Box>
           {what && <Text size="caption" wrap="truncate-end">{what}</Text>}
-          {r.openItems && <Text dimColor size="caption" wrap="truncate-end">Open: {r.openItems}</Text>}
+          {(r.openItems || keepsOpenLine) && <Text dimColor size="caption" wrap="truncate-end">{r.openItems ? `Open: ${r.openItems}` : '\u00a0'}</Text>}
           <Box flexDirection="row" justifyContent="space-between" gap={1}>
             <Text dimColor size="caption">
               <Link href={r.prUrl!}>{pr.ref}</Link>{[dayText(r.prAt), r.tries > 1 && `${r.tries} tries`].filter(Boolean).map(t => ` · ${t}`).join('')}
@@ -750,8 +791,29 @@ export const register: Register = on => {
     const picked = await read($, openProjectAtom)
     const openProject = picked === null ? prGroups[0]?.title : picked
     const noPrOpen = await read($, noPrOpenAtom)
+    const prPage = await read($, prPageAtom)
 
-    const reviewIsOn = await read($, reviewAtom)
+    /* An open project's PRs, a page at a time so the panel stays short however many there are. */
+    const prList = (g: { title: string; rows: RunView[] }) => {
+      const at = pageOf(g.rows.length, prPage.project === g.title ? prPage.page : 0)
+      const isPaged = at.pages > 1
+      const go = (page: number) => () => update($, prPageAtom, () => ({ project: g.title, page }))
+      const keepsOpenLine = isPaged && g.rows.some(r => r.openItems)
+      return (
+        <Box flexDirection="column">
+          {g.rows.slice(at.start, at.end).map(r => prRow(r, keepsOpenLine))}
+          {isPaged && (
+            <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
+              <Box width={10}>{at.page > 0 && <Button key="prs-newer" label="Newer" onPress={go(at.page - 1)} />}</Box>
+              <Text dimColor size="caption">{at.start + 1}–{at.end} of {g.rows.length}</Text>
+              <Box width={10} justifyContent="flex-end">{at.page < at.pages - 1 && <Button key="prs-older" label="Older" onPress={go(at.page + 1)} />}</Box>
+            </Box>
+          )}
+        </Box>
+      )
+    }
+
+    const reviews = await read($, reviewAtom)
     const upd = await read($, updateAtom)
     const busy = await read($, updateBusyAtom)
     const updateBlock = upd && (
@@ -791,22 +853,27 @@ export const register: Register = on => {
       </Box>
     )
 
-    const projects = [...new Set(slots.map(s => s.project))]
-    const slotsBlock = projects.length > 0 && (
-      <Box flexDirection="column">
+    /* A row per project: its free slots and its own Review switch. */
+    const projects = [...new Set([...slots.map(s => s.project), ...reviews.map(r => r.project)])]
+    const projectsBlock = projects.length > 0 && (
+      <Box flexDirection="column" gap={1}>
         <Box flexDirection="row" justifyContent="space-between">
-          <Text dimColor size="caption">Slots</Text>
-          <Button key="all-slots" label="All slots" onPress={() => openPane($, 'All slots', SLOTS_PANE, SLOTS_TITLE)} />
+          <Text bold>Projects</Text>
+          {slots.length > 0 && <Button key="all-slots" label="All slots" onPress={() => openPane($, 'All slots', SLOTS_PANE, SLOTS_TITLE)} />}
         </Box>
         {projects.map(p => {
           const mine = slots.filter(s => s.project === p)
+          const review = reviews.find(r => r.project === p)
           const count = (st: SlotView['status']) => mine.filter(s => s.status === st).length
           const free = count('free') + count('unused')
           const parts = [`${free} of ${mine.length} free`, count('busy') && `${count('busy')} busy`, count('held') && `${count('held')} held`, count('stale') && `${count('stale')} stuck`].filter(Boolean)
           return (
-            <Box key={`slots-${p}`} flexDirection="row" justifyContent="space-between">
-              <Text size="caption" bold>{p}</Text>
-              <Text size="caption" color={count('stale') ? 'error' : undefined} dimColor={!count('stale')}>{parts.join(' · ')}</Text>
+            <Box key={`project-row-${p}`} flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
+              <Box flexDirection="column" flexShrink={1}>
+                <Text size="caption" bold wrap="truncate-end">{p}</Text>
+                <Text size="caption" color={count('stale') ? 'error' : undefined} dimColor={!count('stale')}>{mine.length ? parts.join(' · ') : 'No slots yet'}</Text>
+              </Box>
+              {review && <Button key={`review-${p}`} label={`Review: ${review.review}`} onPress={() => setReview($, review, review.review !== 'on')} />}
             </Box>
           )
         })}
@@ -815,19 +882,13 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column" gap={1}>
-        <Box flexDirection="row" justifyContent="space-between">
-          <Text dimColor size="caption">
+        <Text dimColor size="caption">
           {active.length} running · {waiting.length} waiting
           {checkedAt ? ` · checked ${new Date(checkedAt).toTimeString().slice(0, 8)}` : ''}
-          </Text>
-          <Box flexDirection="row" gap={1}>
-            <Button key="review-switch" label={reviewIsOn ? 'Review: on' : 'Review: off'} onPress={() => setReview($, !reviewIsOn)} />
-            <Button key="refresh" label="Refresh" onPress={() => refresh($)} />
-          </Box>
-        </Box>
+        </Text>
         {updateBlock}
         {runs.length === 0 && <Text dimColor>No Conveyor runs yet. Start one with conveyor_start.</Text>}
-        {slotsBlock}
+        {projectsBlock}
         {[...waiting, ...active].map(card)}
         {noPr.length > 0 && (
           <Box flexDirection="column">
@@ -846,16 +907,18 @@ export const register: Register = on => {
         {prGroups.length > 0 && (
           <Box flexDirection="column" gap={1}>
             <Text bold>Recent PRs</Text>
-            {/* An open project lists every PR; the pane itself scrolls (a Box can only scroll on the terminal). */}
             {prGroups.map(g => {
               const isOpen = g.title === openProject
               return (
                 <Box key={`prs-${g.title}`} flexDirection="column">
                   <Box flexDirection="row" justifyContent="space-between" gap={1}>
-                    <Button key={`project-${g.title}`} plain label={`${isOpen ? '▾' : '▸'} ${g.title}`} onPress={() => update($, openProjectAtom, () => (isOpen ? '' : g.title))} />
+                    <Button key={`project-${g.title}`} plain label={`${isOpen ? '▾' : '▸'} ${g.title}`} onPress={async () => {
+                      await update($, prPageAtom, () => ({ project: g.title, page: 0 }))
+                      await update($, openProjectAtom, () => (isOpen ? '' : g.title))
+                    }} />
                     <Text dimColor size="caption">{[String(g.rows.length), dayText(g.rows[0]!.prAt)].filter(Boolean).join(' · ')}</Text>
                   </Box>
-                  {isOpen && g.rows.map(prRow)}
+                  {isOpen && prList(g)}
                 </Box>
               )
             })}
