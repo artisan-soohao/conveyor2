@@ -62,6 +62,17 @@ console.log('\nautoupdate: startInstall (the Update button)');
   const r = au.startInstall({ runActive: () => false, remote: () => B, spawnInstaller: () => { throw new Error('must not spawn'); } });
   check(!r.started && /up to date/.test(r.reason), 'up to date: nothing to install', JSON.stringify(r));
 }
+{
+  put({ installed_sha: B, available_sha: B, checked_at: 5 });
+  const r = au.startInstall({ runActive: () => false, remote: () => null, spawnInstaller: () => { throw new Error('must not spawn'); } });
+  check(!r.started && /Could not reach/.test(r.reason) && au.read().checked_at === 5, 'offline on the last commit seen: says it could not check, not that it is up to date', JSON.stringify(r));
+}
+{
+  put({ installed_sha: A, available_sha: A, last_error: 'Could not reach the update repository.' });
+  const spawned = [];
+  const r = au.startInstall({ runActive: () => false, remote: () => B, spawnInstaller: sha => spawned.push(sha) });
+  check(r.started && spawned.join() === B && !au.read().last_error, 'a commit nobody had seen yet is found and installed in one press', JSON.stringify(r));
+}
 
 console.log('\nautoupdate: server start');
 {

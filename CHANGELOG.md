@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased: one Update button in the panel
+
+- **Check is gone; Update does both.** One press looks for a newer commit and installs it, or says Conveyor is up to date.
+- **Offline, it says it could not check.** `autoupdate.js install` used to answer "Already up to date" when it could not
+  reach GitHub and nothing newer had been seen before.
+
 ## Unreleased: review per project, a shorter PR list, no Refresh button in the panel
 
 - **Review is switched per project.** The panel's `Review: on/off` for every project is gone; each row under Projects has

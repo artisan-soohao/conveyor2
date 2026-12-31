@@ -4,13 +4,14 @@
  *
  *   1. When the MCP server starts it checks GitHub for a newer main (at most once
  *      per 6 h) and records it as available_sha. It installs nothing by itself.
- *   2. The panel shows "update available" and its Update button runs
- *      `node autoupdate.js install`, which starts the detached installer
- *      (npm install -g of that commit, then a refresh of the panel plugin).
+ *   2. The panel shows "update available". Its Update button, there at all times,
+ *      runs `node autoupdate.js install`, which checks again and, when main is
+ *      newer, starts the detached installer (npm install -g of that commit, then
+ *      a refresh of the panel plugin).
  *   3. Once an install finished after the running server started (updated_at >
  *      loaded_at), the panel asks the user to restart Claude so the new code loads.
  *
- *   CONVEYOR2_NO_AUTOUPDATE=1   no check at server start (the panel's buttons still work)
+ *   CONVEYOR2_NO_AUTOUPDATE=1   no check at server start (the panel's Update button still works)
  *   CONVEYOR2_UPDATE_REPO       override the git URL
  *
  * State lives in ~/.conveyor2/update.json. At startup the server also records
@@ -98,14 +99,16 @@ function anyRunActive() {
   } catch { return false; }
 }
 
-/* The Update button: start the detached installer for the newest main. */
+/* The Update button: check now, and start the detached installer when main is newer. */
 function startInstall({ runActive = anyRunActive, remote = remoteSha, spawnInstaller = spawnDetached } = {}) {
   const now = Date.now();
   const state = read();
-  const sha = remote() || state.available_sha || null;
-  if (sha) write({ checked_at: now, available_sha: sha });
+  const found = remote();
+  const sha = found || state.available_sha || null;
+  if (found) write({ checked_at: now, available_sha: found, last_error: null, last_error_at: null });
   if (decide({ state, remote: sha, now, runActive: runActive() }) !== 'install') {
-    const reason = !sha ? 'Could not reach the update repository.'
+    // Offline, being on the last commit seen says nothing about a newer one.
+    const reason = !sha || (!found && state.installed_sha === sha) ? 'Could not reach the update repository.'
       : state.installing_at && now - state.installing_at < LOCK_MS ? 'An update is already installing.'
       : state.installed_sha === sha ? 'Already up to date.'
       : 'A Conveyor run is active; update once it ends.';
