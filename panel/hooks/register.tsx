@@ -24,8 +24,8 @@ const expandedAtom = atom({ plugin: 'conveyor-panel', key: 'expanded' } as const
 const checkedAtom = atom({ plugin: 'conveyor-panel', key: 'checkedAt' } as const, 0, { shape: 'checked-1' })
 const updateAtom = atom({ plugin: 'conveyor-panel', key: 'update' } as const, null as UpdateView | null, { shape: 'update-1' })
 const reviewAtom = atom({ plugin: 'conveyor-panel', key: 'review' } as const, [] as ProjectReview[], { shape: 'review-2' })
-/* The project whose PRs are dropped down: null until one is picked (the latest opens), '' when closed. */
-const openProjectAtom = atom({ plugin: 'conveyor-panel', key: 'openProject' } as const, null as string | null, { shape: 'open-project-1' })
+/* The opened project, whose Review switch and PRs show; '' while all are closed, as they start. */
+const openProjectAtom = atom({ plugin: 'conveyor-panel', key: 'openProject' } as const, '' as string, { shape: 'open-project-2' })
 /* How far the open project's PRs are paged; another project starts at its newest again. */
 const prPageAtom = atom({ plugin: 'conveyor-panel', key: 'prPage' } as const, { project: '', page: 0 } as PrPage, { shape: 'pr-page-1' })
 const noPrOpenAtom = atom({ plugin: 'conveyor-panel', key: 'noPrOpen' } as const, false as boolean, { shape: 'no-pr-open-1' })
@@ -785,8 +785,7 @@ export const register: Register = on => {
     // Newest PR first, so the project with the latest PR leads.
     const prGroups = byProject(recent.filter(r => r.prUrl).sort((a, b) => String(b.prAt).localeCompare(String(a.prAt))))
     const noPr = recent.filter(r => !r.prUrl)
-    const picked = await read($, openProjectAtom)
-    const openProject = picked === null ? prGroups[0]?.title : picked
+    const openProject = await read($, openProjectAtom)
     const noPrOpen = await read($, noPrOpenAtom)
     const prPage = await read($, prPageAtom)
 
@@ -845,8 +844,8 @@ export const register: Register = on => {
       </Box>
     )
 
-    /* A row per project: its free slots and its own Review switch. */
-    const projects = [...new Set([...slots.map(s => s.project), ...reviews.map(r => r.project)])]
+    /* One row per project, the one with the latest PR first. Opening one shows its Review switch and its PRs, and closes the others. */
+    const projects = [...new Set([...prGroups.map(g => g.title), ...slots.map(s => s.project), ...reviews.map(r => r.project)])]
     const projectsBlock = projects.length > 0 && (
       <Box flexDirection="column" gap={1}>
         <Box flexDirection="row" justifyContent="space-between">
@@ -854,18 +853,32 @@ export const register: Register = on => {
           {slots.length > 0 && <Button key="all-slots" label="All slots" onPress={() => openPane($, 'All slots', SLOTS_PANE, SLOTS_TITLE)} />}
         </Box>
         {projects.map(p => {
-          const mine = slots.filter(s => s.project === p)
+          const isOpen = p === openProject
+          const prs = prGroups.find(g => g.title === p)
           const review = reviews.find(r => r.project === p)
-          const count = (st: SlotView['status']) => mine.filter(s => s.status === st).length
-          const free = count('free') + count('unused')
-          const parts = [`${free} of ${mine.length} free`, count('busy') && `${count('busy')} busy`, count('held') && `${count('held')} held`, count('stale') && `${count('stale')} stuck`].filter(Boolean)
+          const mine = slots.filter(s => s.project === p)
+          const count = (...st: SlotView['status'][]) => mine.filter(s => st.includes(s.status)).length
+          const inUse = [count('busy') && `${count('busy')} busy`, count('held') && `${count('held')} held`, count('stale') && `${count('stale')} stuck`].filter(Boolean)
+          const sum = [
+            prs ? `${prs.rows.length} PR${prs.rows.length === 1 ? '' : 's'}` : 'No PRs yet',
+            ...(inUse.length ? inUse : mine.length ? [`${count('free', 'unused')} free`] : []),
+          ]
           return (
-            <Box key={`project-row-${p}`} flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
-              <Box flexDirection="column" flexShrink={1}>
-                <Text size="caption" bold wrap="truncate-end">{p}</Text>
-                <Text size="caption" color={count('stale') ? 'error' : undefined} dimColor={!count('stale')}>{mine.length ? parts.join(' · ') : 'No slots yet'}</Text>
+            <Box key={`project-row-${p}`} flexDirection="column">
+              <Box flexDirection="row" justifyContent="space-between" gap={1}>
+                <Button key={`project-${p}`} plain label={`${isOpen ? '▾' : '▸'} ${p}`} onPress={async () => {
+                  await update($, prPageAtom, () => ({ project: p, page: 0 }))
+                  await update($, openProjectAtom, () => (isOpen ? '' : p))
+                }} />
+                <Text size="caption" color={count('stale') ? 'error' : undefined} dimColor={!count('stale')}>{sum.join(' · ')}</Text>
               </Box>
-              {review && <Button key={`review-${p}`} label={`Review: ${review.review}`} onPress={() => setReview($, review, review.review !== 'on')} />}
+              {isOpen && review && (
+                <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1} paddingX={1} borderStyle="round" borderDimColor>
+                  <Text size="caption">Code review</Text>
+                  <Button key={`review-${p}`} label={`Review: ${review.review}`} onPress={() => setReview($, review, review.review !== 'on')} />
+                </Box>
+              )}
+              {isOpen && prs && prList(prs)}
             </Box>
           )
         })}
@@ -880,8 +893,8 @@ export const register: Register = on => {
         </Text>
         {updateBlock}
         {runs.length === 0 && <Text dimColor>No Conveyor runs yet. Start one with conveyor_start.</Text>}
-        {projectsBlock}
         {[...waiting, ...active].map(card)}
+        {projectsBlock}
         {noPr.length > 0 && (
           <Box flexDirection="column">
             <Box flexDirection="row" justifyContent="space-between" gap={1}>
@@ -894,26 +907,6 @@ export const register: Register = on => {
                 {g.rows.map(recentRow)}
               </Box>
             ))}
-          </Box>
-        )}
-        {prGroups.length > 0 && (
-          <Box flexDirection="column" gap={1}>
-            <Text bold>Recent PRs</Text>
-            {prGroups.map(g => {
-              const isOpen = g.title === openProject
-              return (
-                <Box key={`prs-${g.title}`} flexDirection="column">
-                  <Box flexDirection="row" justifyContent="space-between" gap={1}>
-                    <Button key={`project-${g.title}`} plain label={`${isOpen ? '▾' : '▸'} ${g.title}`} onPress={async () => {
-                      await update($, prPageAtom, () => ({ project: g.title, page: 0 }))
-                      await update($, openProjectAtom, () => (isOpen ? '' : g.title))
-                    }} />
-                    <Text dimColor size="caption">{[String(g.rows.length), dayText(g.rows[0]!.prAt)].filter(Boolean).join(' · ')}</Text>
-                  </Box>
-                  {isOpen && prList(g)}
-                </Box>
-              )
-            })}
           </Box>
         )}
       </Box>

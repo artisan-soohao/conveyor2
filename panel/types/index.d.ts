@@ -85,8 +85,8 @@ declare module 'claude-code' {
       checkedAt: Shaped<number>
       /** review on or off, per project */
       review: Shaped<ProjectReview[]>
-      /** the project whose PRs are dropped down: null until one is picked, '' when closed */
-      openProject: Shaped<string | null>
+      /** the opened project, whose Review switch and PRs show: '' while all are closed */
+      openProject: Shaped<string>
       /** how far the open project's PRs are paged */
       prPage: Shaped<PrPage>
       /** whether the runs that ended without a PR are shown */
