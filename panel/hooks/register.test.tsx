@@ -48,6 +48,10 @@ const DIRS: Record<string, string[]> = { [ROOT]: ['shop-1'], [P]: ['run-a', 'run
 
 const norm = (p: string) => p.replace(/\\/g, '/')
 
+/* The element with this key in a drawn tree, props and all. */
+const nodeOf = (n: any, key: string): any => n?.props?.key === key || n?.key === key ? n
+  : [n?.props?.children, n?.children].flat(Infinity).reduce((hit: any, c: any) => hit ?? (c && typeof c === 'object' ? nodeOf(c, key) : undefined), undefined)
+
 function fakeDisk(on: any, approved: string[] = [], uiOpen: (...a: any[]) => any = () => ({ value: { isPlaced: true } })) {
   on('env.get', (_: any, e: any) => ({ value: e.name === 'USERPROFILE' ? 'C:/Users/me' : undefined }))
   on('fs.exists', (_: any, e: any) => ({ value: norm(e.path) in DIRS || norm(e.path) in FILES }))
@@ -563,19 +567,26 @@ test('PRs: an open project pages through its PRs three at a time', async ($, on)
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
     const button = async (key: string) => !!(await ui.find({ type: 'Button', key } as any))
     const range = async (text: RegExp) => !!(await ui.find({ type: 'Text', text }))
+    const isDim = async (key: string) => !!nodeOf(await ui.drawn(), key).props.dimColor
 
     await ui.press({ type: 'Button', key: 'project-shop' } as any)
     expect(await range(/^1–3 of 7$/)).toBe(true)
     expect(await button('open-pr-run-p3')).toBe(true)
     expect(await button('open-pr-run-p4')).toBe(false)
-    expect(await button('prs-newer')).toBe(false)
+    // both buttons always show; at an end of the list one is dim and does nothing
+    expect([await isDim('prs-newer'), await isDim('prs-older')]).toEqual([true, false])
+    await ui.press({ type: 'Button', key: 'prs-newer' } as any)
+    expect(await range(/^1–3 of 7$/)).toBe(true)
     await ui.press({ type: 'Button', key: 'prs-older' } as any)
+    expect([await isDim('prs-newer'), await isDim('prs-older')]).toEqual([false, false])
     expect(await range(/^4–6 of 7$/)).toBe(true)
     expect(await button('open-pr-run-p3')).toBe(false)
     await ui.press({ type: 'Button', key: 'prs-older' } as any)
     expect(await range(/^5–7 of 7$/)).toBe(true)
     expect(await button('open-pr-run-p7')).toBe(true)
-    expect(await button('prs-older')).toBe(false)
+    expect([await isDim('prs-newer'), await isDim('prs-older')]).toEqual([false, true])
+    await ui.press({ type: 'Button', key: 'prs-older' } as any)
+    expect(await range(/^5–7 of 7$/)).toBe(true)
     await ui.press({ type: 'Button', key: 'prs-newer' } as any)
     expect(await range(/^4–6 of 7$/)).toBe(true)
     // closed and opened again, it starts at the newest
@@ -605,10 +616,8 @@ test('PRs: picking a project drops down its PRs, one project at a time', async (
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
     const has = async (id: string) => !!(await ui.find({ type: 'Button', key: `open-pr-${id}` } as any))
     // an opened project is wrapped in a border, with its PRs inside
-    const boxOf = (n: any, key: string): any => n?.props?.key === key || n?.key === key ? n
-      : [n?.props?.children, n?.children].flat(Infinity).reduce((hit: any, c: any) => hit ?? (c && typeof c === 'object' ? boxOf(c, key) : undefined), undefined)
     const wraps = async (project: string, id: string) => {
-      const box = boxOf(await ui.drawn(), `project-row-${project}`)
+      const box = nodeOf(await ui.drawn(), `project-row-${project}`)
       return box?.props?.borderStyle === 'round' && JSON.stringify(box).includes(`open-pr-${id}`)
     }
     // every project starts closed; three PRs fit without paging
@@ -616,7 +625,7 @@ test('PRs: picking a project drops down its PRs, one project at a time', async (
     expect(await wraps('shop', 'run-p1')).toBe(false)
     await ui.press({ type: 'Button', key: 'project-shop' } as any)
     expect(await wraps('shop', 'run-p1')).toBe(true)
-    expect(boxOf(await ui.drawn(), 'project-row-admin').props?.borderStyle).toBe(undefined)
+    expect(nodeOf(await ui.drawn(), 'project-row-admin').props?.borderStyle).toBe(undefined)
     for (const i of [1, 2, 3]) expect(await has(`run-p${i}`)).toBe(true)
     expect(await has('run-q1')).toBe(false)
     expect(await ui.find({ type: 'Button', key: 'prs-older' } as any)).toBeFalsy()

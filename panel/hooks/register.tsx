@@ -854,9 +854,9 @@ export const register: Register = on => {
             <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
               <Text dimColor size="caption">{at.start + 1}–{at.end} of {g.rows.length}</Text>
               <Box flexDirection="row" gap={1}>
-                {at.page > 0 && <Button key="prs-newer" label="Newer" onPress={go(at.page - 1)} />}
-                {/* On the last page Older's space stays, so Newer does not move under the pointer. */}
-                {at.page < at.pages - 1 ? <Button key="prs-older" label="Older" onPress={go(at.page + 1)} /> : <Box width={9} />}
+                {/* Both always show, so neither moves under the pointer; at an end of the list one is dim and its press stays put. */}
+                <Button key="prs-newer" label="Newer" dimColor={at.page === 0} onPress={go(Math.max(at.page - 1, 0))} />
+                <Button key="prs-older" label="Older" dimColor={at.page === at.pages - 1} onPress={go(Math.min(at.page + 1, at.pages - 1))} />
               </Box>
             </Box>
           )}
