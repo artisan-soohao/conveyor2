@@ -29,7 +29,7 @@ const openProjectAtom = atom({ plugin: 'conveyor-panel', key: 'openProject' } as
 /* How far the open project's PRs are paged; another project starts at its newest again. */
 const prPageAtom = atom({ plugin: 'conveyor-panel', key: 'prPage' } as const, { project: '', page: 0 } as PrPage, { shape: 'pr-page-1' })
 const noPrOpenAtom = atom({ plugin: 'conveyor-panel', key: 'noPrOpen' } as const, false as boolean, { shape: 'no-pr-open-1' })
-const updateBusyAtom = atom({ plugin: 'conveyor-panel', key: 'updateBusy' } as const, '' as '' | 'check' | 'install', { shape: 'update-busy-1' })
+const updateBusyAtom = atom({ plugin: 'conveyor-panel', key: 'updateBusy' } as const, false as boolean, { shape: 'update-busy-2' })
 
 /* The installer's lock, as in mcp/autoupdate.js. */
 export const UPDATE_LOCK_MS = 10 * 60000
@@ -444,19 +444,20 @@ async function scanUpdate($: any): Promise<UpdateView | null> {
   return updateView(await readJson($, `${sep(fwd(home))}/.conveyor2/update.json`), Date.now())
 }
 
-/* Runs `node autoupdate.js <cmd>` as the running server recorded it; its last stdout line is JSON. */
-async function runUpdater($: any, cmd: 'check' | 'install'): Promise<any> {
+/* Runs `node autoupdate.js install` as the running server recorded it: it looks for the newest main and installs it if it
+ * is not installed yet. Its last stdout line is JSON. */
+async function runInstaller($: any): Promise<any> {
   const u = await read($, updateAtom)
   if (!u || !u.runner) return { started: false, reason: 'Restart Claude once so Conveyor can record its updater, then try again.' }
-  await update($, updateBusyAtom, () => cmd)
+  await update($, updateBusyAtom, () => true)
   try {
-    const r = await $.process.run([u.runner.node, u.runner.script, cmd], { timeoutMs: 60000 })
+    const r = await $.process.run([u.runner.node, u.runner.script, 'install'], { timeoutMs: 60000 })
     const last = String(r.stdout || '').trim().split(/\r?\n/).pop() || ''
     try { return JSON.parse(last) } catch { return { started: false, reason: (r.stderr || last || `exit ${r.exitCode}`).trim().slice(0, 200) } }
   } catch (err: any) {
     return { started: false, reason: String((err && err.message) || err).slice(0, 200) }
   } finally {
-    await update($, updateBusyAtom, () => '' as const)
+    await update($, updateBusyAtom, () => false)
     await refresh($)
   }
 }
@@ -501,15 +502,11 @@ async function setReview($: any, p: ProjectReview, on: boolean) {
   if (saved) await update($, reviewAtom, () => saved)
 }
 
-async function checkForUpdate($: any) {
-  const r = await runUpdater($, 'check')
-  if (r && r.status) $.ui.toast(r.status === 'available' ? `Conveyor update available: ${short(r.available_sha)}` : r.status === 'current' ? 'Conveyor is up to date.' : `Conveyor: ${r.status}`)
-  else if (r && r.reason) $.ui.toast(`Conveyor update check failed: ${r.reason}`)
-}
-
+/* The one Update button: checks now, and installs when there is something newer. */
 async function installUpdate($: any) {
-  const r = await runUpdater($, 'install')
-  $.ui.toast(r && r.started ? `Installing Conveyor ${short(r.sha)}…` : `Conveyor update not started: ${(r && r.reason) || 'unknown reason'}`)
+  const r = await runInstaller($)
+  if (r && r.reason === 'Already up to date.') $.ui.toast('Conveyor is up to date.')
+  else $.ui.toast(r && r.started ? `Installing Conveyor ${short(r.sha)}…` : `Conveyor update not started: ${(r && r.reason) || 'unknown reason'}`)
 }
 
 /* Only write when something changed, so the pane redraws on news alone. */
@@ -830,14 +827,9 @@ export const register: Register = on => {
               : `Conveyor ${short(upd.installedSha)} · up to date`}
             {upd.checkedAt && upd.status !== 'restart' ? ` · checked ${new Date(upd.checkedAt).toTimeString().slice(0, 5)}` : ''}
           </Text>
-          <Box flexDirection="row" gap={1}>
-            {upd.status === 'available' && (
-              <Button key="update-install" label={busy === 'install' ? 'Starting…' : 'Update'} onPress={() => { if (!busy) return installUpdate($) }} />
-            )}
-            {(upd.status === 'current' || upd.status === 'available') && (
-              <Button key="update-check" label={busy === 'check' ? 'Checking…' : 'Check'} onPress={() => { if (!busy) return checkForUpdate($) }} />
-            )}
-          </Box>
+          {(upd.status === 'current' || upd.status === 'available') && (
+            <Button key="update-install" label={busy ? 'Checking…' : 'Update'} onPress={() => { if (!busy) return installUpdate($) }} />
+          )}
         </Box>
         {upd.status === 'restart' && (
           <Text color="warning" size="caption" wrap="wrap">

@@ -92,8 +92,8 @@ declare module 'claude-code' {
       /** whether the runs that ended without a PR are shown */
       noPrOpen: Shaped<boolean>
       update: Shaped<UpdateView | null>
-      /** the update action under way from this pane: check, install, or '' */
-      updateBusy: Shaped<'' | 'check' | 'install'>
+      /** whether a press of Update is being answered */
+      updateBusy: Shaped<boolean>
     }
   }
 }

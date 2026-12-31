@@ -254,6 +254,7 @@ test('an available update shows an Update button that starts the installer the s
     expect(toasts.some(t => /Installing Conveyor bbbbbbb/.test(t))).toBe(true)
     expect(await ui.find({ type: 'Text', text: /Installing Conveyor bbbbbbb/ })).toBeTruthy()
     expect(await ui.find({ type: 'Button', key: 'update-install' } as any)).toBeFalsy()
+    expect(await ui.find({ type: 'Button', text: /Check/ } as any)).toBeFalsy()
     await ui.unmount()
   } finally { delete FILES[UPD] }
 })
@@ -273,15 +274,26 @@ test('after an install the pane asks for a restart', async ($, on) => {
   } finally { delete FILES[UPD] }
 })
 
-test('up to date: a quiet line with a Check button', async ($, on) => {
+test('up to date: the same Update button checks, and says so when there is nothing newer', async ($, on) => {
+  const ran: string[][] = []
+  const toasts: string[] = []
+  let answer: any = { started: false, reason: 'Already up to date.', sha: A }
   FILES[UPD] = JSON.stringify({ installed_sha: A, available_sha: A, checked_at: Date.now(), runner: RUNNER })
   try {
     fakeDisk(on)
+    on('process.run', (_: any, e: any) => { ran.push([...e.argv]); return { value: { exitCode: 0, stdout: JSON.stringify(answer) + '\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } } })
+    on('ui.toast', (_: any, e: any) => { toasts.push(e.text); return { value: undefined } })
     await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
     await $.command.run({ command: 'conveyor', args: '' } as any)
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
     expect(await ui.find({ type: 'Text', text: /Conveyor aaaaaaa · up to date/ })).toBeTruthy()
-    expect(await ui.find({ type: 'Button', key: 'update-check' } as any)).toBeTruthy()
+    expect(await ui.find({ type: 'Button', text: /Check/ } as any)).toBeFalsy()
+    await ui.press({ type: 'Button', key: 'update-install' } as any)
+    expect(ran).toEqual([[RUNNER.node, RUNNER.script, 'install']])
+    expect(toasts).toEqual(['Conveyor is up to date.'])
+    answer = { started: false, reason: 'Could not reach the update repository.', sha: A }
+    await ui.press({ type: 'Button', key: 'update-install' } as any)
+    expect(toasts[1]).toBe('Conveyor update not started: Could not reach the update repository.')
     await ui.unmount()
   } finally { delete FILES[UPD] }
 })
