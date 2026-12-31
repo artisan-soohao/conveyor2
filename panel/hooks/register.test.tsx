@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { HEARTBEAT_STALE_MS, UPDATE_LOCK_MS, browserCommand, dayText, lostReason, outcomeLabel, pageOf, prName, reviewOn, settingsScript, slotStatus, ticketTitle, updateStatus } from './register'
+import { HEARTBEAT_STALE_MS, UPDATE_LOCK_MS, browserCommand, dayText, lostReason, outcomeLabel, pageOf, prName, reviewOn, settingsScript, slotStatus, stuckCause, ticketTitle, updateStatus } from './register'
 
 const PANE = {
   plugin: 'conveyor-panel',
@@ -47,6 +47,10 @@ FILES[`${SL}/state.json`] = JSON.stringify({ slots: {
 const DIRS: Record<string, string[]> = { [ROOT]: ['shop-1'], [P]: ['run-a', 'run-b', 'run-c', 'run-d', 'tickets'], 'C:/Users/me/.conveyor2/slots': ['shop-1'] }
 
 const norm = (p: string) => p.replace(/\\/g, '/')
+
+/* The element with this key in a drawn tree, props and all. */
+const nodeOf = (n: any, key: string): any => n?.props?.key === key || n?.key === key ? n
+  : [n?.props?.children, n?.children].flat(Infinity).reduce((hit: any, c: any) => hit ?? (c && typeof c === 'object' ? nodeOf(c, key) : undefined), undefined)
 
 function fakeDisk(on: any, approved: string[] = [], uiOpen: (...a: any[]) => any = () => ({ value: { isPlaced: true } })) {
   on('env.get', (_: any, e: any) => ({ value: e.name === 'USERPROFILE' ? 'C:/Users/me' : undefined }))
@@ -124,8 +128,42 @@ test('/conveyor-slots opens a pane with every slot of every project', async ($, 
   expect(await ui.find({ type: 'Text', text: /^Held$/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /^Stuck$/ })).toBeTruthy()
   expect(await ui.find({ type: 'Text', text: /^Free$/ })).toBeTruthy()
-  expect(await ui.find({ type: 'Text', text: /was not released/ })).toBeTruthy()
+  expect((await ui.findAll({ type: 'Text', text: /^Root cause$/ })).length).toBe(2)
   await ui.unmount()
+})
+
+test('a stuck slot shows its root cause inside its opened project', async ($, on) => {
+  fakeDisk(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'conveyor', args: '' } as any)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const causes = async () => (await ui.findAll({ type: 'Text', text: /^Root cause$/ })).length
+  expect(await causes()).toBe(0)
+  await ui.press({ type: 'Button', key: 'project-repo' } as any)
+  expect(await causes()).toBe(2) // slot-3's setup failed, slot-4's run died; the busy and held slots have none
+  expect(await ui.find({ type: 'Text', text: /^slot-3 · KB-700$/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^Setup failed/ })).toBeTruthy()
+  expect(await ui.find({ type: 'Text', text: /^Interrupted · at the Review step/ })).toBeTruthy()
+  await ui.unmount()
+})
+
+test('stuckCause says what stopped the run, or what blocks the slot, and what to do', async () => {
+  const now = Date.parse('2026-12-31T00:00:00Z')
+  const help = stuckCause('KB-817', { state: 'finished', finished_at: '2026-12-21T10:56:34Z', slot_note: 'kept slot-3 (needs_help: work may be in it)', outcome: { status: 'needs_help', summary: 'no MR opened: GitLab timed out' } }, 'NEEDS_HELP', now)
+  expect(help).toEqual({ why: 'no MR opened: GitLab timed out', ended: 'Needs help · at the MR step', endedAt: '2026-12-21T10:56:34Z', next: 'Finish what is left, then ask Claude to free the slot.' })
+  // a run that ended well, whose slot holds work: the slot's reason, not the run's
+  const dirty = stuckCause('KB-1', { state: 'finished', slot_note: 'kept slot-1: it has 2 commit(s) not on the remote', outcome: { status: 'pr_opened', summary: 'PR is up' } }, 'SHIP', now)
+  expect(dirty.why).toMatch(/could not be freed: it has 2 commit\(s\) not on the remote$/)
+  expect(dirty.next).toMatch(/^Save or discard/)
+  expect(stuckCause('KB-1', { state: 'finished', slot_note: 'could not free slot-1: EBUSY', outcome: { status: 'pr_opened' } }, null, now).next).toMatch(/^Fix that/)
+  // a usage limit clears by itself, unless its restart time has passed
+  const limit = (retry_after: string) => stuckCause('KB-2', { state: 'interrupted', outcome: { status: 'interrupted', reason: 'usage_limit', summary: 'stopped by the usage limit', retry_after } }, 'REVIEW', now).next
+  expect(limit('2026-12-31T02:00:00Z')).toMatch(/^Nothing: it resumes by itself/)
+  expect(limit('2026-12-30T02:00:00Z')).toMatch(/^Ask Claude to resume KB-2/)
+  expect(stuckCause('KB-3', { state: 'interrupted', outcome: { status: 'interrupted', reason: 'stopped', summary: 'stopped by the STOP file' } }, null, now).next).toMatch(/^Delete the STOP file/)
+  expect(stuckCause('KB-4', { state: 'interrupted' }, null, now).why).toBe('The run ended without saying why.')
+  expect(stuckCause('KB-5', null, null, now).why).toMatch(/record .* is missing/)
 })
 
 test('slotStatus tells busy, held and stuck slots apart', async () => {
@@ -164,7 +202,8 @@ test('a run whose launcher died shows as interrupted at its last stage, and its 
   await $.command.run({ command: 'conveyor-slots', args: '' } as any)
   const slots = await $.ui.mount({ ...PANE, requestId: 'conveyor-slots', props: { ...PANE.props, title: 'Conveyor slots' }, surface: 'desktop' })
   expect(await slots.find({ type: 'Text', text: /slot-4 · KB-418 · IMPLEMENT|slot-4 · KB-418 · REVIEW/ })).toBeFalsy()
-  expect(await slots.find({ type: 'Text', text: /was interrupted \(interrupted\) but the slot was not released/ })).toBeTruthy()
+  expect(await slots.find({ type: 'Text', text: /launcher stopped .* without recording an outcome/ })).toBeTruthy()
+  expect(await slots.find({ type: 'Text', text: /^Ask Claude to resume KB-418/ })).toBeTruthy()
   await slots.unmount()
   expect(writes).toEqual([])
 })
@@ -528,19 +567,26 @@ test('PRs: an open project pages through its PRs three at a time', async ($, on)
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
     const button = async (key: string) => !!(await ui.find({ type: 'Button', key } as any))
     const range = async (text: RegExp) => !!(await ui.find({ type: 'Text', text }))
+    const isDim = async (key: string) => !!nodeOf(await ui.drawn(), key).props.dimColor
 
     await ui.press({ type: 'Button', key: 'project-shop' } as any)
     expect(await range(/^1–3 of 7$/)).toBe(true)
     expect(await button('open-pr-run-p3')).toBe(true)
     expect(await button('open-pr-run-p4')).toBe(false)
-    expect(await button('prs-newer')).toBe(false)
+    // both buttons always show; at an end of the list one is dim and does nothing
+    expect([await isDim('prs-newer'), await isDim('prs-older')]).toEqual([true, false])
+    await ui.press({ type: 'Button', key: 'prs-newer' } as any)
+    expect(await range(/^1–3 of 7$/)).toBe(true)
     await ui.press({ type: 'Button', key: 'prs-older' } as any)
+    expect([await isDim('prs-newer'), await isDim('prs-older')]).toEqual([false, false])
     expect(await range(/^4–6 of 7$/)).toBe(true)
     expect(await button('open-pr-run-p3')).toBe(false)
     await ui.press({ type: 'Button', key: 'prs-older' } as any)
     expect(await range(/^5–7 of 7$/)).toBe(true)
     expect(await button('open-pr-run-p7')).toBe(true)
-    expect(await button('prs-older')).toBe(false)
+    expect([await isDim('prs-newer'), await isDim('prs-older')]).toEqual([false, true])
+    await ui.press({ type: 'Button', key: 'prs-older' } as any)
+    expect(await range(/^5–7 of 7$/)).toBe(true)
     await ui.press({ type: 'Button', key: 'prs-newer' } as any)
     expect(await range(/^4–6 of 7$/)).toBe(true)
     // closed and opened again, it starts at the newest
@@ -570,10 +616,8 @@ test('PRs: picking a project drops down its PRs, one project at a time', async (
     const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
     const has = async (id: string) => !!(await ui.find({ type: 'Button', key: `open-pr-${id}` } as any))
     // an opened project is wrapped in a border, with its PRs inside
-    const boxOf = (n: any, key: string): any => n?.props?.key === key || n?.key === key ? n
-      : [n?.props?.children, n?.children].flat(Infinity).reduce((hit: any, c: any) => hit ?? (c && typeof c === 'object' ? boxOf(c, key) : undefined), undefined)
     const wraps = async (project: string, id: string) => {
-      const box = boxOf(await ui.drawn(), `project-row-${project}`)
+      const box = nodeOf(await ui.drawn(), `project-row-${project}`)
       return box?.props?.borderStyle === 'round' && JSON.stringify(box).includes(`open-pr-${id}`)
     }
     // every project starts closed; three PRs fit without paging
@@ -581,7 +625,7 @@ test('PRs: picking a project drops down its PRs, one project at a time', async (
     expect(await wraps('shop', 'run-p1')).toBe(false)
     await ui.press({ type: 'Button', key: 'project-shop' } as any)
     expect(await wraps('shop', 'run-p1')).toBe(true)
-    expect(boxOf(await ui.drawn(), 'project-row-admin').props?.borderStyle).toBe(undefined)
+    expect(nodeOf(await ui.drawn(), 'project-row-admin').props?.borderStyle).toBe(undefined)
     for (const i of [1, 2, 3]) expect(await has(`run-p${i}`)).toBe(true)
     expect(await has('run-q1')).toBe(false)
     expect(await ui.find({ type: 'Button', key: 'prs-older' } as any)).toBeFalsy()

@@ -5,7 +5,7 @@ import { atom, read, update } from 'claude-code'
  * Open PR / Open MR, which opens a finished run's pull request in the default browser. */
 import type { Register } from 'claude-code'
 
-import type { Expanded, PrPage, ProjectReview, RunView, SlotView, UpdateView } from '../types'
+import type { Expanded, PrPage, ProjectReview, RunView, SlotView, StuckCause, UpdateView } from '../types'
 
 const PANE = 'conveyor-runs'
 const TITLE = 'Conveyor'
@@ -19,7 +19,7 @@ const LOG_KEEP = 20
 const TAIL_BYTES = 24 * 1024
 
 const runsAtom = atom({ plugin: 'conveyor-panel', key: 'runs' } as const, [] as RunView[], { shape: 'runs-2' })
-const slotsAtom = atom({ plugin: 'conveyor-panel', key: 'slots' } as const, [] as SlotView[], { shape: 'slots-1' })
+const slotsAtom = atom({ plugin: 'conveyor-panel', key: 'slots' } as const, [] as SlotView[], { shape: 'slots-2' })
 const expandedAtom = atom({ plugin: 'conveyor-panel', key: 'expanded' } as const, {} as Expanded, { shape: 'expanded-1' })
 const checkedAtom = atom({ plugin: 'conveyor-panel', key: 'checkedAt' } as const, 0, { shape: 'checked-1' })
 const updateAtom = atom({ plugin: 'conveyor-panel', key: 'update' } as const, null as UpdateView | null, { shape: 'update-1' })
@@ -367,11 +367,45 @@ export const slotStatus = (
   run: { state?: string; outcome?: { status?: string } | null } | null,
 ): { status: SlotView['status']; note: string | null } => {
   if (!entry || entry.status !== 'claimed') return { status: 'free', note: null }
-  if (!run) return { status: 'stale', note: 'Claimed, but its run record is missing. Release it to reuse the slot.' }
+  if (!run) return { status: 'stale', note: null }
   if (run.state === 'running' || run.state === 'starting') return { status: 'busy', note: null }
   const outcome = run.outcome && run.outcome.status
   if (outcome === 'waiting_plan_approval') return { status: 'held', note: 'Waiting for plan approval; the slot stays held.' }
-  return { status: 'stale', note: `Its run ${run.state === 'interrupted' ? 'was interrupted' : 'ended'}${outcome ? ` (${outcome})` : ''} but the slot was not released.` }
+  return { status: 'stale', note: null }
+}
+
+/* Why a stuck slot is stuck, and what to do: what stopped its run, or what kept a finished run from freeing it. */
+export const stuckCause = (
+  task: string | null,
+  run: { state?: string; finished_at?: string | null; slot_note?: string | null; outcome?: { status?: string; reason?: string; summary?: string; retry_after?: string } | null } | null,
+  stage: string | null,
+  now: number,
+): StuckCause => {
+  if (!run) {
+    return {
+      why: 'The record of the run that claimed it is missing, so what stopped it is not known.', ended: null, endedAt: null,
+      next: 'Check the slot for work you want to keep, then ask Claude to free it.',
+    }
+  }
+  const o = run.outcome || {}
+  const status = o.status || run.state || 'ended'
+  const step = STEPS[stepIndex(stage)]
+  const ticket = task || 'the run'
+  // "kept slot-1: it has uncommitted changes" and "could not free slot-1: …" say what blocked the slot.
+  // "kept slot-1 (needs_help: work may be in it)" only repeats the outcome, whose summary says more.
+  const blocked = /^(kept|could not free) \S+: ([\s\S]+)$/.exec(run.slot_note || '')
+  const resume = `Ask Claude to resume ${ticket}. It goes on from the last finished step, in this slot.`
+  return {
+    why: blocked ? `The run is over, but its slot could not be freed: ${blocked[2]}`
+      : o.summary || 'The run ended without saying why.',
+    ended: `${outcomeLabel(status)}${step ? ` · at the ${step.label} step` : ''}`,
+    endedAt: run.finished_at || null,
+    next: blocked ? (blocked[1] === 'kept' ? 'Save or discard the work in the slot, then ask Claude to free it.' : 'Fix that, then ask Claude to free the slot.')
+      : o.reason === 'usage_limit' && Date.parse(o.retry_after || '') > now ? 'Nothing: it resumes by itself once the limit resets, while Claude is open.'
+      : o.reason === 'stopped' ? `Delete the STOP file, then ask Claude to resume ${ticket}.`
+      : ['interrupted', 'env_failed', 'blocked'].includes(status) ? resume
+      : 'Finish what is left, then ask Claude to free the slot.',
+  }
 }
 
 /* What the newest run with a config says of its project (runs/ also holds non-run folders such as tickets/); null with no such run. */
@@ -427,12 +461,13 @@ async function scanSlots($: any): Promise<SlotView[]> {
         branch: status === 'free' ? null : e.branch || null,
         claimedAt: status === 'free' ? null : e.claimed_at || null,
         stage: status === 'busy' && journal ? journal.stage || null : null,
+        cause: status === 'stale' ? stuckCause(e.task || null, run, journal ? journal.stage || null : null, Date.now()) : null,
         note: note || (status === 'free' && e.last_error ? 'Last claim failed; setup will run again.' : null),
         lastError: status === 'free' ? e.last_error || null : null,
       })
     }
     for (let i = names.length; i < count; i++) {
-      out.push({ project: name, slot: `slot ${i + 1}`, status: 'unused', task: null, branch: null, claimedAt: null, stage: null, note: 'Not created yet; made on first claim.', lastError: null })
+      out.push({ project: name, slot: `slot ${i + 1}`, status: 'unused', task: null, branch: null, claimedAt: null, stage: null, cause: null, note: 'Not created yet; made on first claim.', lastError: null })
     }
   }
   return out
@@ -543,6 +578,20 @@ let ticking = false
 const SLOT_LABEL = { free: 'Free', busy: 'Busy', held: 'Held', stale: 'Stuck', unused: 'Not created' } as const
 const SLOT_COLOR = { free: 'success', busy: 'suggestion', held: 'warning', stale: 'error', unused: undefined } as const
 
+/* A stuck slot's root cause, how its run ended, and what to do. */
+function causeBlock({ Box, Text }: any, cause: StuckCause, now: number) {
+  const age = cause.endedAt ? ageText(cause.endedAt, now) : ''
+  return (
+    <Box flexDirection="column">
+      <Text size="caption" bold color="error">Root cause</Text>
+      <Text size="caption" wrap="wrap">{cause.why}</Text>
+      {cause.ended && <Text dimColor size="caption" wrap="wrap">{cause.ended}{age ? ` · ${age} ago` : ''}</Text>}
+      <Text size="caption" bold>What to do</Text>
+      <Text size="caption" wrap="wrap">{cause.next}</Text>
+    </Box>
+  )
+}
+
 /* Each project with every slot: its state, task, stage, branch and why it is stuck. */
 function slotList({ Box, Text }: any, slots: SlotView[], now: number) {
   const projects = [...new Set(slots.map(s => s.project))]
@@ -567,7 +616,10 @@ function slotList({ Box, Text }: any, slots: SlotView[], now: number) {
                 {[s.branch, s.claimedAt ? ageText(s.claimedAt, now) : ''].filter(Boolean).join(' · ')}
               </Text>
             )}
-            {s.note && <Text dimColor={s.status !== 'stale'} color={s.status === 'stale' ? 'error' : undefined} size="caption" wrap="wrap">{s.note}</Text>}
+            {s.note && <Text dimColor size="caption" wrap="wrap">{s.note}</Text>}
+            {s.cause && (
+              <Box flexDirection="column" paddingX={1} borderStyle="round" borderColor="error">{causeBlock({ Box, Text }, s.cause, now)}</Box>
+            )}
           </Box>
         ))}
         {usable.length === 0 && <Text dimColor size="caption">No slots created yet.</Text>}
@@ -802,9 +854,9 @@ export const register: Register = on => {
             <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
               <Text dimColor size="caption">{at.start + 1}–{at.end} of {g.rows.length}</Text>
               <Box flexDirection="row" gap={1}>
-                {at.page > 0 && <Button key="prs-newer" label="Newer" onPress={go(at.page - 1)} />}
-                {/* On the last page Older's space stays, so Newer does not move under the pointer. */}
-                {at.page < at.pages - 1 ? <Button key="prs-older" label="Older" onPress={go(at.page + 1)} /> : <Box width={9} />}
+                {/* Both always show, so neither moves under the pointer; at an end of the list one is dim and its press stays put. */}
+                <Button key="prs-newer" label="Newer" dimColor={at.page === 0} onPress={go(Math.max(at.page - 1, 0))} />
+                <Button key="prs-older" label="Older" dimColor={at.page === at.pages - 1} onPress={go(Math.min(at.page + 1, at.pages - 1))} />
               </Box>
             </Box>
           )}
@@ -847,7 +899,7 @@ export const register: Register = on => {
       </Box>
     )
 
-    /* One row per project, the one with the latest PR first. Opening one puts a border round it, its Review switch and its PRs, and closes the others. */
+    /* One row per project, the one with the latest PR first. Opening one puts a border round it, why any slot is stuck, its Review switch and its PRs, and closes the others. */
     const projects = [...new Set([...prGroups.map(g => g.title), ...slots.map(s => s.project), ...reviews.map(r => r.project)])]
     const projectsBlock = projects.length > 0 && (
       <Box flexDirection="column" gap={1}>
@@ -875,6 +927,15 @@ export const register: Register = on => {
                 }} />
                 <Text size="caption" color={count('stale') ? 'error' : undefined} dimColor={!count('stale')}>{sum.join(' · ')}</Text>
               </Box>
+              {isOpen && mine.map(s => s.cause && (
+                <Box key={`stuck-${p}-${s.slot}`} flexDirection="column" paddingX={1} borderStyle="round" borderColor="error">
+                  <Box flexDirection="row" justifyContent="space-between" gap={1}>
+                    <Text size="caption" bold wrap="truncate-end">{s.slot}{s.task ? ` · ${s.task}` : ''}</Text>
+                    <Text size="caption" color="error">{SLOT_LABEL.stale}</Text>
+                  </Box>
+                  {causeBlock({ Box, Text }, s.cause, now)}
+                </Box>
+              ))}
               {isOpen && review && (
                 <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
                   <Text size="caption">Code review</Text>

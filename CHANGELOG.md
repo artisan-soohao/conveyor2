@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased: why a slot is stuck, in the panel
+
+- **A stuck slot shows its root cause**: what stopped its run in the run's own words, or what kept a finished run from
+  freeing the slot (`it has uncommitted changes`), with the step it ended at, how long ago, and what to do about it.
+- It shows in the opened project, above Review, and in All slots.
+
 ## Unreleased: one project list in the panel
 
 - **Projects and Recent PRs are one list**, the project with the latest PR first. Each row sums up its PRs and slots
@@ -7,7 +13,8 @@
 - **Review shows only in an opened project**, above its PRs. Every project starts closed, and opening one closes the others.
 - **Running and waiting tickets come first**, above the projects, so an opened project does not push them down.
 - **An opened project has a border** round its name, Review switch and PRs, so it is clear what belongs to it.
-- **Newer and Older sit side by side** at the right of an opened project's PRs, and stay in place from page to page.
+- **Newer and Older sit side by side** at the right of an opened project's PRs. Both always show; at an end of the list one
+  is dimmed and does nothing.
 
 ## Unreleased: one Update button in the panel
 
