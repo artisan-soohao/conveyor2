@@ -26,6 +26,26 @@ Notes from the 2026-12-07 design chat. ✅ = decided, ❓ = still open.
   is nothing to save: no PR, just the notification and a Jira comment, and the
   slot is freed.
 
+## Merge conflicts on open PRs (2027-01-02)
+
+- ✅ **Fixed after the merge, not prevented.** The dependency hold covers tickets that need each other's code. Tickets
+  that only touch the same lines still run side by side; holding those too would queue every ticket behind a human's
+  PR review. The second PR is repaired once the first is merged.
+- ✅ **Merge, never rebase, never force.** The PR keeps its commits and its review comments, and a push cannot overwrite
+  what someone added meanwhile: it is refused, and the next poll starts from the new head.
+- ✅ **Code does git, the push and the comment; the model only edits files.** What it reports is checked against the
+  tree: no markers left, every conflicted file accounted for.
+- ✅ **Review and suite decide, on the merged code.** The suite takes both sides' test files (everything since the old
+  merge-base), so losing the other ticket's work fails. Red or blocked means nothing is pushed.
+- ✅ **A contradiction is for a person.** This is the one place "decide, don't ask" stops: choosing would undo a ticket
+  someone already merged. Everything smaller is decided and listed on the PR.
+- ✅ **A failed attempt gives its slot back**, keeping its diff in the run folder (`conflict-attempt.patch`). Tries are
+  counted per PR head, so a new commit on the PR starts again. Environment trouble (an expired login, a failing
+  setup) is not counted or commented on the PR; it is tried again after 6 hours.
+- ✅ **Off by default:** it pushes to open PRs and costs a run per conflict.
+- Open: PRs that merge cleanly but break each other (a renamed method, a new caller) are not re-tested after a merge.
+- Open: a PR that already had unproven goals is only repaired if its review passes now.
+
 ## Scheduled tickets wait for the work they build on (2026-12-13)
 
 - ✅ **The scheduler holds a ticket until its dependencies are merged into the base.** A run

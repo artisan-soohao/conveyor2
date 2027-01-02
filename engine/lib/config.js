@@ -19,7 +19,7 @@ const APPROVALS = ['auto', 'gated'];
  * frontmatter) and, for the review engine, CONVEYOR_REVIEW_MODEL. Why these
  * defaults: DECISIONS.md, "Agent models".
  */
-const AGENT_MODELS = { run: 'sonnet', classify: 'haiku', planner: 'opus', plan_reviewer: 'sonnet', reviewer: 'opus', verifier: 'sonnet', auditor: 'sonnet', implementer: 'sonnet', test_author: 'sonnet' };
+const AGENT_MODELS = { run: 'sonnet', classify: 'haiku', planner: 'opus', plan_reviewer: 'sonnet', reviewer: 'opus', verifier: 'sonnet', auditor: 'sonnet', implementer: 'sonnet', test_author: 'sonnet', conflict_resolver: 'opus' };
 const MODEL_ALIASES = ['haiku', 'sonnet', 'opus', 'fable'];
 
 function repoRoot(dir) {
@@ -67,6 +67,7 @@ function withDefaults(c, repo) {
   out.runner = { pipeline: false, ...(out.runner || {}) };
 
   out.scheduler = { enabled: false, label: 'scheduled', status: 'To Do', interval_min: 15, max_parallel: 3, ...(out.scheduler || {}) };
+  out.conflicts = { auto: false, max_attempts: 2, ...(out.conflicts || {}) };
   out.run = { mcp_servers: null, plugins: [], tools: null, ...(out.run || {}) };
   out.agents = { ...(out.agents || {}) };
   out.agents.models = { ...AGENT_MODELS, ...(out.agents.models || {}) };
@@ -117,6 +118,14 @@ function problems(c) {
     if (!(sc.interval_min >= 5 && sc.interval_min <= 1440)) p.push('scheduler.interval_min must be 5-1440');
     if (!(sc.max_parallel >= 1 && sc.max_parallel <= 10)) p.push('scheduler.max_parallel must be 1-10');
     if (c.workspace.provider === 'slots' && sc.max_parallel > c.workspace.slots.count) p.push('scheduler.max_parallel is more than workspace.slots.count');
+  }
+  const cf = c.conflicts;
+  if (cf && typeof cf.auto !== 'boolean') p.push('conflicts.auto must be true or false');
+  if (cf && cf.auto === true) {
+    if (!(Number.isInteger(cf.max_attempts) && cf.max_attempts >= 1 && cf.max_attempts <= 5)) p.push('conflicts.max_attempts must be 1-5');
+    if (c.scm.provider !== 'github') p.push('conflicts.auto needs scm.provider: github (on GitLab, use conveyor_resume only: "conflicts")');
+    if (ws.provider !== 'slots') p.push('conflicts.auto needs workspace.provider: slots');
+    if (c.scm.pr && c.scm.pr.target !== c.scm.base) p.push('conflicts.auto needs scm.pr.target to be scm.base');
   }
   return p;
 }

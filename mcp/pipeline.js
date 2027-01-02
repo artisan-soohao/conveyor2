@@ -45,7 +45,7 @@ function route(blockers) {
   return out;
 }
 
-const AGENT_FILES = { implementer: 'conveyor-implementer', test_author: 'conveyor-test-author' };
+const AGENT_FILES = { implementer: 'conveyor-implementer', test_author: 'conveyor-test-author', conflict_resolver: 'conveyor-conflict-resolver' };
 const AGENT_SCHEMA = {
   type: 'object', required: ['status'],
   properties: {
@@ -131,14 +131,14 @@ function appendJsonArray(file, items) {
 /*
  * One agent call. { ok, out } | { usage_limit } | { error }.
  */
-async function callAgent(ctx, role, prompt) {
+async function callAgent(ctx, role, prompt, schema = AGENT_SCHEMA) {
   const def = agentDef(ctx.engineDir, role);
   const model = (ctx.cfg.agents && ctx.cfg.agents.models && ctx.cfg.agents.models[role]) || 'sonnet';
   // The run's own --tools (lean.js) is for the session; an agent gets its frontmatter's tools instead.
   const base = [];
   for (let i = 0; i < ctx.baseArgs.length; i++) { if (ctx.baseArgs[i] === '--tools') { i++; continue; } base.push(ctx.baseArgs[i]); }
   const args = [...base, '--model', model, '--tools', def.tools.join(','),
-    '--append-system-prompt', def.body, '--json-schema', JSON.stringify(AGENT_SCHEMA),
+    '--append-system-prompt', def.body, '--json-schema', JSON.stringify(schema),
     '--permission-mode', 'bypassPermissions', '--output-format', 'stream-json', '--verbose', '-p'];
   if (ctx.log) ctx.log(`[pipeline] ${role} (${model}): ${prompt.split('\n')[1] || ''}\n`);
   const r = await claudeLib.run({ claude: ctx.claude, args, prompt, cwd: ctx.slot, env: ctx.env,
@@ -147,7 +147,8 @@ async function callAgent(ctx, role, prompt) {
   if (result && !result.is_error && result.structured_output) return { ok: true, out: result.structured_output };
   const limit = ctx.detectLimit ? ctx.detectLimit(r.stdout || '') : null;
   if (limit) return { usage_limit: limit };
-  return { error: `${role} returned no report (exit ${r.code}${r.error ? `, ${r.error}` : ''})` };
+  const said = result && result.is_error && typeof result.result === 'string' ? `: ${result.result.trim().slice(0, 300)}` : '';
+  return { error: `${role} returned no report (exit ${r.code}${r.error ? `, ${r.error}` : ''})${said}` };
 }
 
 function writeOutcome(ctx, o) {
@@ -235,7 +236,7 @@ async function reviewAndSuite(ctx) {
       // Only the task's own tests (stages.test.scope: related), chosen by rule; CI runs the whole suite.
       const smb = git(ctx, ['merge-base', 'HEAD', baseRef]);
       if (!smb.ok) return writeOutcome(ctx, { status: 'needs_help', reason: `no merge-base with ${baseRef}: ${smb.err}` });
-      const suite = suiteCmd.build({ repo: ctx.slot, base: smb.out, test, goals: readJson(path.join(ctx.runDir, 'goals.json'), null) });
+      const suite = suiteCmd.build({ repo: ctx.slot, base: ctx.suiteBase || smb.out, test, goals: readJson(path.join(ctx.runDir, 'goals.json'), null) });
       if (!suite.command) return writeOutcome(ctx, { status: 'needs_help', reason: 'no test files for this task (stages.test.scope: related found none on the branch or in goals)' });
       if (suite.note && !ctx.notes.includes(suite.note)) ctx.notes.push(suite.note);
       const outFile = path.join(ctx.runDir, 'suite.out');
@@ -259,7 +260,8 @@ async function reviewAndSuite(ctx) {
       // green is necessary, not sufficient.
       const j = readJson(path.join(ctx.runDir, 'journal.json'), {});
       const uncovered = (j.checkpoints && j.checkpoints.TESTS && j.checkpoints.TESTS.uncovered) || [];
-      if (uncovered.length) return writeOutcome(ctx, { status: 'needs_help', reason: `suite green, but the test author left criteria uncovered: ${JSON.stringify(uncovered).slice(0, 300)}` });
+      // A conflict run (conflicts.js) answers for the merge, not for criteria the PR already lists as open.
+      if (uncovered.length && !j0.conflict_fix) return writeOutcome(ctx, { status: 'needs_help', reason: `suite green, but the test author left criteria uncovered: ${JSON.stringify(uncovered).slice(0, 300)}` });
       journal(ctx, 'checkpoint', 'SUITE', JSON.stringify({ result: 'green', scope: suite.scope, files: suite.files, by: 'pipeline' }));
       return writeOutcome(ctx, { status: 'green', review: lastFile, ...(unavailable ? { review_unavailable: unavailable } : {}) });
     }
@@ -282,11 +284,12 @@ async function reviewAndSuite(ctx) {
  * What was still open is kept on the outcome as `open_items`.
  */
 function doneWithPr(outcome, j) {
-  if (!outcome || outcome.status !== 'needs_help' || !outcome.pr_url) return outcome;
+  // A conflict run's needs_help stays: its PR was open before, and still conflicts.
+  if (!outcome || outcome.status !== 'needs_help' || !outcome.pr_url || outcome.conflicts) return outcome;
   const why = (j && j.review_unavailable) ? `review not run: ${j.review_unavailable}` : (outcome.reason || outcome.summary || null);
   return { ...outcome, status: 'pr_opened', draft: true, open_items: why,
     ...(j && j.review_unavailable ? { review_unavailable: j.review_unavailable } : {}),
     summary: `${outcome.summary || 'PR opened'} (draft; open items are in the PR for a human to review)` };
 }
 
-module.exports = { doneWithPr, reviewAndSuite, route, owner, fixPrompt, agentDef, AGENT_SCHEMA };
+module.exports = { doneWithPr, reviewAndSuite, callAgent, route, owner, fixPrompt, agentDef, AGENT_SCHEMA };

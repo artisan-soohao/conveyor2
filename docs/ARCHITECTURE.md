@@ -76,6 +76,19 @@ Review engine: every round is one code review of the full branch diff. The revie
 and earlier finding from the code (proven / unproven, with a reason) and reports new defects. No tests are
 run and no proofs are checked; SUITE then runs only the task's own tests (`suite-cmd.js`).
 
+## Conflict runs (`task.json` `only: "conflicts"`)
+
+`mcp/conflicts.js`. `scheduler.pollAll` calls `scan()` for every project with `conflicts.auto` (its own throttle and health
+entry, `conflicts <project>`, in `scheduler.json`), before it picks up tickets. `scan` matches CONFLICTING PRs from
+`gh pr list` to run records by branch and PR URL, and starts a run that resumes the ticket's latest one.
+
+The launcher then calls `fix()` instead of a run session: claim → `git merge --no-commit` → resolver agent (`callAgent`)
+→ checks → commit → **claim again** (setup, prepare and migrations for the merged tree) → `pipeline.reviewAndSuite` with
+`ctx.suiteBase` = the old merge-base → push → PR comment. `journal.js resume` keeps every checkpoint before REVIEW and gives a
+fresh fix budget. Every other end releases the slot and resets the local branch to the PR's head. A cut-off conflict run
+starts its merge again: the half-made one in its slot is dropped before the claim could commit it. `CONVEYOR2_GH` names a
+stand-in for `gh` in tests.
+
 ## Classify (deterministic first)
 
 `classify.js` reads `ticket.txt` (the summary and Description; comments aren't counted) and sorts

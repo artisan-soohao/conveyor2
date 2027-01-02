@@ -123,6 +123,11 @@ agents:
     reviewer: opus
     implementer: sonnet
     test_author: sonnet
+    conflict_resolver: opus
+
+conflicts:
+  auto: false                   # true: resolve merge conflicts on Conveyor's open PRs (GitHub)
+  max_attempts: 2               # failed tries before a PR is left for you
 ```
 
 ### Coding standards
@@ -173,7 +178,7 @@ commit both. A skill from a plugin works too, but then each teammate must have t
 |---|---|
 | `conveyor_start` | Start a ticket (`KB-123`) or a plain-text task in the background. Resumes the ticket's stopped run, unless you pass `fresh: true`. |
 | `conveyor_status` | Show a run's stage, outcome, MR link and log, or list recent runs and the scheduler's health. |
-| `conveyor_resume` | Continue a stopped run from its last completed stage. With `only: "suite"`, re-run just the suite on a finished run's PR branch and update the PR. |
+| `conveyor_resume` | Continue a stopped run from its last completed stage. With `only: "suite"`, re-run just the suite on a finished run's PR branch and update the PR. With `only: "conflicts"`, merge the base into that branch and resolve the conflicts. |
 | `conveyor_approve_plan` | Approve a plan that's waiting, in a `gated` project. |
 | `conveyor_poll` | Run the scheduler once now. |
 | `conveyor_doctor` | Check that this machine and project are ready for runs. |
@@ -191,6 +196,12 @@ again, put `scheduled` back. The scheduler only runs while the Claude app is ope
 ticket's unmerged work (a Jira "is blocked by" link, or a sibling subtask the dependency judge
 picks) waits in To Do, and the poll says what it's waiting on. It starts on the first poll after
 that PR is merged. Add the label `no-wait` to start one anyway.
+
+**Merge conflicts:** when one PR is merged and another open Conveyor PR now conflicts, Conveyor can repair it. Set
+`conflicts.auto: true` to have every poll look for them (GitHub; no Jira needed), or run `conveyor_resume` with
+`only: "conflicts"`. It merges the base into the PR branch, settles the conflicted files from both tickets and plans, and
+pushes only if review passes and both tickets' tests are green. A comment on the PR says what it did. When two tickets
+contradict each other it pushes nothing and asks you to choose. Only PRs opened by runs on the same machine are looked at.
 
 **Stop everything in a project:** create `.conveyor/STOP`. Running runs end within a minute,
 keeping their slot and progress, and nothing new starts. Delete the file to allow runs again.

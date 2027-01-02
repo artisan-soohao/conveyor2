@@ -190,6 +190,17 @@ let pipelineLimit = null;
 
 // session → (pipeline: REVIEW ⇄ fix + SUITE in code → SHIP session)
 async function main() {
+  if (run.only === 'conflicts') {
+    // No run session: conflicts.js merges the base into the PR branch and calls one agent for the conflicted files.
+    const c = await require('./conflicts').fix({
+      run, runDir, cfg, engineDir: run.engine, claude: run.claude, env: childEnv, baseArgs,
+      onChild: x => { current = x; }, onAgentData: d => fmt.feed(d), log: t => fs.writeSync(log, t),
+      stopped: () => !!(stopSeen || stopLib.stopped(cfg)) || timedOut,
+      detectLimit: text => require('./usage-limit').detect(text),
+    });
+    if (c.usage_limit) pipelineLimit = c.usage_limit;
+    return finish(0, null);
+  }
   let r = await session(PROMPT);
   if (r.err || !PIPELINE || timedOut || stopKilled) return finish(r.code, r.err);
   const j = readJson(path.join(runDir, 'journal.json'), {});

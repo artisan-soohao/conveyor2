@@ -981,7 +981,7 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     check(/no PR/.test(runsm.whyNotResumable(fin('needs_help', false), 'suite') || '') && /needs_help or pr_opened/.test(runsm.whyNotResumable(fin('blocked', true), 'suite') || '')
       && /still running/.test(runsm.whyNotResumable({ state: 'running' }, 'suite') || ''), 'suite only refuses a run without a PR, a blocked one, a running one');
     let badOnly = ''; try { runsm.resume('dead', { only: 'review' }); } catch (e) { badOnly = e.message; }
-    check(/only must be "suite"/.test(badOnly), 'only accepts suite and nothing else', badOnly);
+    check(/only must be "suite" or "conflicts"/.test(badOnly), 'only accepts suite or conflicts and nothing else', badOnly);
 
     ghost('live', { state: 'running', launcher_pid: process.pid, launcher_started_at: meStarted });
     check(cur('live').state === 'running' && disk('live').state === 'running', 'a run whose launcher pid is alive (same start time) stays running');

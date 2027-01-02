@@ -68,7 +68,7 @@ function configHash(cfg) {
   if (!cfg) return null;
   const c = JSON.parse(JSON.stringify(cfg));
   // What a run loads and which models its agents use don't change the work it planned.
-  delete c.store; delete c.scheduler; delete c.notify; delete c.run; delete c.agents;
+  delete c.store; delete c.scheduler; delete c.notify; delete c.run; delete c.agents; delete c.conflicts;
   if (c.stages && c.stages.plan) { delete c.stages.plan.approval; delete c.stages.plan.approval_ttl_hours; }
   return crypto.createHash('sha1').update(stable(c)).digest('hex').slice(0, 16);
 }
@@ -175,6 +175,15 @@ function suiteOnly({ checkpoints }) {
   return { resume_at: 'SUITE', kept, redo: [{ stage: 'SUITE', reason: 'suite-only re-run' }, { stage: 'SHIP', reason: 'after SUITE' }] };
 }
 
+/*
+ * A conflict run (mcp/conflicts.js): the base was merged into the PR branch. The plan, goals and
+ * work stand, whatever moved; REVIEW and SUITE judge the merged code again.
+ */
+function conflictFix({ checkpoints }) {
+  const kept = STAGES.slice(0, STAGES.indexOf('REVIEW')).filter(s => checkpoints[s]);
+  return { resume_at: 'REVIEW', kept, redo: ['REVIEW', 'SUITE', 'SHIP'].map(stage => ({ stage, reason: 'the base was merged into the PR branch' })) };
+}
+
 /* Artifacts in the run folder that belong to a stage. */
 function artifactsFor(stage, files) {
   if (stage === 'CLASSIFY') return files.filter(f => f === 'classify.json');
@@ -271,5 +280,5 @@ function ticketSource(runsDir, key) {
     config: runDir ? readJson(path.join(runDir, 'resolved-config.json'), null) : null };
 }
 
-module.exports = { STAGES, STEP, configHash, ticketFingerprint, headOf, headStill, checkpointsOf, findSource, evaluate, suiteOnly, carryOver,
+module.exports = { STAGES, STEP, configHash, ticketFingerprint, headOf, headStill, checkpointsOf, findSource, evaluate, suiteOnly, conflictFix, carryOver,
   readPlan, writePlan, ticketJournalPath, ticketSource };

@@ -65,15 +65,17 @@ const TOOLS = [
     name: 'conveyor_poll',
     description: 'Run every configured scheduler once now: this project\'s (scheduler.enabled in .conveyor/config.yml) and any groups in ~/.conveyor2/scheduler.yml. ' +
       'Each picks up Jira tickets with the scheduler label in the configured status (default To Do) and starts a run for each, up to max_parallel. ' +
-      'They also run by themselves every interval_min while Claude is open.',
+      'They also run by themselves every interval_min while Claude is open. ' +
+      'With conflicts.auto set, each poll also starts a run for every open Conveyor PR that conflicts with the base branch.',
     inputSchema: { type: 'object', properties: { repo: { type: 'string' } } },
   },
   {
     name: 'conveyor_resume',
     description: 'Continue a run that stopped part-way (interrupted: usage limit, app closed, Claude exited; or env_failed/blocked after claiming its slot) from its last completed stage. ' +
       'Completed stages are skipped unless their inputs changed (the branch moved, the ticket was edited, or the config changed); work left in its slot is kept. ' +
-      'only: "suite" instead re-runs just the test suite on the PR branch of a run that ended needs_help or pr_opened, and updates that PR: no planning, no code changes; a red suite is listed in the PR as an open item.',
-    inputSchema: { type: 'object', properties: { run_id: { type: 'string' }, only: { type: 'string', enum: ['suite'], description: 'suite: re-run only the suite on the PR branch.' } }, required: ['run_id'] },
+      'only: "suite" instead re-runs just the test suite on the PR branch of a run that ended needs_help or pr_opened, and updates that PR: no planning, no code changes; a red suite is listed in the PR as an open item. ' +
+      'only: "conflicts" merges the base branch into that PR branch, resolves the merge conflicts, reviews and tests the result, and pushes it; use it when a PR conflicts because another one was merged.',
+    inputSchema: { type: 'object', properties: { run_id: { type: 'string' }, only: { type: 'string', enum: ['suite', 'conflicts'], description: 'suite: re-run only the suite on the PR branch. conflicts: merge the base into it and resolve the conflicts.' } }, required: ['run_id'] },
   },
   {
     name: 'conveyor_approve_plan',
@@ -142,7 +144,7 @@ function describeRun(r, detail) {
   if (r.resume_of) {
     const j = r.journal_resume || {};
     const at = j.resume_at || r.resume_from_stage;
-    const why = { usage_limit: 'after the usage limit reset', plan_approved: 'plan approved', scheduled_interrupted: 'scheduled run, interrupted', suite_only: 'suite only' }[r.resume_reason] || '';
+    const why = { usage_limit: 'after the usage limit reset', plan_approved: 'plan approved', scheduled_interrupted: 'scheduled run, interrupted', suite_only: 'suite only', conflicts: 'resolving merge conflicts' }[r.resume_reason] || '';
     let s = `  resumed: from ${r.resume_of}${at ? ` at ${at}` : ''}${why ? ` (${why})` : ''}`;
     if (j.redo && j.redo.length && j.redo[0].reason !== 'not completed') s += `; redoing ${j.redo[0].stage} on: ${j.redo[0].reason}`;
     lines.push(s);
@@ -218,6 +220,8 @@ const handlers = {
     const r = runs.resume(run_id, { only: only || null });
     if (only === 'suite') return `Re-running only the suite of ${r.key} as run ${r.id}, on the PR branch of run ${run_id}. ` +
       'No planning and no code changes: the PR is updated, and a red suite is listed there as an open item. Follow it with conveyor_status.';
+    if (r.only === 'conflicts') return `Resolving the merge conflicts of ${r.key} as run ${r.id}, on the PR branch of run ${run_id}. ` +
+      'It pushes only if the merged code passes review and tests, and says on the PR what it did. Follow it with conveyor_status.';
     return `Resuming ${r.key} as run ${r.id}, from run ${run_id}${r.resume_from_stage ? ` (stopped at ${r.resume_from_stage})` : ''}. ` +
       'Completed stages are skipped unless the branch, ticket or config changed. Follow it with conveyor_status.';
   },

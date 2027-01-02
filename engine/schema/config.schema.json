@@ -50,7 +50,7 @@
       "properties": {
         "models": {
           "type": "object",
-          "description": "The model each engine agent runs on. Unset keys keep the defaults: run sonnet (the run session itself, claude --model), classify haiku, planner opus, plan_reviewer sonnet, reviewer opus, verifier sonnet (review engine: proves goals the harness cannot run), auditor sonnet (review engine: judges each fresh proof), implementer sonnet, test_author sonnet. Applied through the Agent tool's model parameter (reviewer: the review engine's --model). Changing these does not invalidate a stopped run's checkpoints.",
+          "description": "The model each engine agent runs on. Unset keys keep the defaults: run sonnet (the run session itself, claude --model), classify haiku, planner opus, plan_reviewer sonnet, reviewer opus, verifier sonnet (review engine: proves goals the harness cannot run), auditor sonnet (review engine: judges each fresh proof), implementer sonnet, test_author sonnet, conflict_resolver opus. Applied through the Agent tool's model parameter (reviewer: the review engine's --model). Changing these does not invalidate a stopped run's checkpoints.",
           "additionalProperties": false,
           "properties": {
             "run": { "enum": ["haiku", "sonnet", "opus", "fable"] },
@@ -61,7 +61,8 @@
             "verifier": { "enum": ["haiku", "sonnet", "opus", "fable"] },
             "auditor": { "enum": ["haiku", "sonnet", "opus", "fable"] },
             "implementer": { "enum": ["haiku", "sonnet", "opus", "fable"] },
-            "test_author": { "enum": ["haiku", "sonnet", "opus", "fable"] }
+            "test_author": { "enum": ["haiku", "sonnet", "opus", "fable"] },
+            "conflict_resolver": { "enum": ["haiku", "sonnet", "opus", "fable"] }
           }
         }
       }
@@ -237,6 +238,16 @@
         "jql": { "type": "string", "description": "Optional extra JQL ANDed to the search, e.g. project = KB." },
         "wait_for_dependencies": { "type": "boolean", "default": true, "description": "Hold a ticket until the work it builds on is merged into the base: its 'is blocked by' links, plus sibling subtasks a judge (claude -p) finds it needs. Label no-wait skips the hold. Needs tracker.mcp_server." },
         "judge_model": { "type": "string", "default": "sonnet", "description": "Model for the dependency judge." }
+      }
+    },
+
+    "conflicts": {
+      "type": "object",
+      "description": "Open PRs of Conveyor's own that conflict with the base after another PR was merged.",
+      "additionalProperties": false,
+      "properties": {
+        "auto": { "type": "boolean", "default": false, "description": "Look for conflicting PRs at every poll (gh) and start a run that merges the base into the PR branch, resolves the conflicts, reviews and tests the result and pushes it. Works without the Jira scheduler. GitHub only; conveyor_resume only: \"conflicts\" does it by hand on either." },
+        "max_attempts": { "type": "integer", "minimum": 1, "maximum": 5, "default": 2, "description": "Failed tries per PR head before it is left for a person." }
       }
     },
 

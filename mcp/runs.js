@@ -261,6 +261,12 @@ function whyNotResumable(r, how = 'start') {
     if (!(r.outcome && r.outcome.pr_url)) return 'it has no PR, so there is no branch to re-test: start it again';
     return null;
   }
+  // 'conflicts' (conflicts.js, or conveyor_resume only: "conflicts"): merge the base into a finished run's PR branch.
+  if (how === 'conflicts') {
+    if (r.only === 'conflicts' && r.state === 'interrupted') return null;
+    if (r.state === 'interrupted' || st === 'interrupted') return 'it stopped part-way: resume it first';
+    return r.outcome && r.outcome.pr_url ? null : 'it has no PR, so there is nothing to resolve conflicts on';
+  }
   if (r.state === 'interrupted' || st === 'interrupted') return null;
   const afterClaim = ['env_failed', ...(how === 'explicit' ? ['blocked'] : [])];
   if (afterClaim.includes(st)) return claimedSlot(r) ? null : `it ended ${st} before claiming a slot, so there is nothing to continue: start it again`;
@@ -281,7 +287,7 @@ function start(opts) {
   return withLock(home(), () => startLocked(opts));
 }
 
-function startLocked({ repo, task, resumeOf, scheduled, fresh, reason, auto, only = null }) {
+function startLocked({ repo, task, resumeOf, scheduled, fresh, reason, auto, only = null, conflict = null }) {
   try { expireApprovals({ except: resumeOf ? resumeOf.id : null }); } catch { }   // free slots held past their approval wait before this run needs one
   const cfg = config.load(repo);
   // Scheduled runs are unattended: the plan is prepared and posted as a record,
@@ -309,6 +315,13 @@ function startLocked({ repo, task, resumeOf, scheduled, fresh, reason, auto, onl
     if (already) throw new Error(`run ${resumeOf.id} was already continued as run ${already.id}.`);
     // A resumed scheduled run stays scheduled: still unattended, still no plan gate.
     const prevTask = readJson(path.join(resumeOf.dir, 'task.json'), {}) || {};
+    // A conflict run that was cut off is continued as one (it starts its merge again), never as an ordinary run.
+    if (!only && prevTask.only === 'conflicts' && (resumeOf.state === 'interrupted' || (resumeOf.outcome || {}).status === 'interrupted')) only = 'conflicts';
+    if (only === 'conflicts') {
+      if (cfg.workspace.provider !== 'slots') throw new Error('resolving conflicts needs workspace.provider: slots.');
+      if (cfg.scm.pr.target !== cfg.scm.base) throw new Error('resolving conflicts needs scm.pr.target to be scm.base: runs only merge the base.');
+      conflict = conflict || { pr_url: (resumeOf.conflict && resumeOf.conflict.pr_url) || (resumeOf.outcome && resumeOf.outcome.pr_url) || null };
+    }
     if (!scheduled && prevTask.scheduled) { scheduled = { label: prevTask.scheduler_label || cfg.scheduler.label }; cfg.stages.plan.approval = 'auto'; }
   } else {
     const t = String(task || '').trim();
@@ -326,7 +339,8 @@ function startLocked({ repo, task, resumeOf, scheduled, fresh, reason, auto, onl
   const live = allRuns().map(current).find(r => r.key === key && r.repo === cfg.project.repo && (r.state === 'running' || r.state === 'starting'));
   if (live) throw new Error(`${key} is already running (run ${live.id}). Use conveyor_status to follow it.`);
 
-  const branch = fill(cfg.scm.branch_template, { task: slug(key, 50), key, ticket: key, ticket_lower: key.toLowerCase() });
+  // A conflict run works on the PR's own branch, whatever the template says by now.
+  const branch = only === 'conflicts' ? resumeOf.branch : fill(cfg.scm.branch_template, { task: slug(key, 50), key, ticket: key, ticket_lower: key.toLowerCase() });
   const id = newId(key);
   const dir = path.join(cfg.store.runs, id);
   fs.mkdirSync(dir, { recursive: true });
@@ -343,7 +357,7 @@ function startLocked({ repo, task, resumeOf, scheduled, fresh, reason, auto, onl
   const run = {
     id, key, text, branch, repo: cfg.project.repo, project: cfg.project.slug,
     state: 'starting', started_at: new Date().toISOString(), resume_of: resumeOf ? resumeOf.id : null,
-    resume_reason: resumeReason, reuse, ...(only ? { only } : {}), resume_from_stage: resumeOf ? prevJournal.stage || resumeOf.stage || null : null,
+    resume_reason: resumeReason, reuse, ...(only ? { only } : {}), ...(conflict ? { conflict } : {}), resume_from_stage: resumeOf ? prevJournal.stage || resumeOf.stage || null : null,
     auto_resumes: auto ? (resumeOf.auto_resumes || 0) + 1 : 0,
     claude, engine: ENGINE,
   };
@@ -371,15 +385,17 @@ function approvePlan(id) {
 }
 
 /* conveyor_resume: continue a stopped run from its last completed stage.
- * only: 'suite' re-runs just the suite on the PR branch of a finished run, then updates the PR. */
+ * only: 'suite' re-runs just the suite on the PR branch of a finished run, then updates the PR.
+ * only: 'conflicts' merges the base into that PR branch and resolves the conflicts (conflicts.js). */
 function resume(id, { only = null } = {}) {
-  if (only && only !== 'suite') throw new Error(`only must be "suite", not "${only}"`);
+  if (only && !['suite', 'conflicts'].includes(only)) throw new Error(`only must be "suite" or "conflicts", not "${only}"`);
   const r = current(findRun(id));
-  const why = whyNotResumable(r, only === 'suite' ? 'suite' : 'explicit');
+  const why = whyNotResumable(r, only || 'explicit');
   if (why) throw new Error(`run ${id} cannot be resumed: ${why}.`);
   const last = latestFor(r.key, r.repo);
   if (last && last.id !== r.id) throw new Error(`run ${id} is not the latest run of ${r.key} (${last.id} is${last.resume_of === r.id ? ', and it already continues this one' : ''}). Resume that one instead.`);
   if (only === 'suite') return start({ repo: r.repo, resumeOf: r, reason: 'suite_only', only });
+  if (only === 'conflicts') return start({ repo: r.repo, resumeOf: r, reason: 'conflicts', only });
   return start({ repo: r.repo, resumeOf: r, reason: (r.outcome && r.outcome.reason) || 'resumed' });
 }
 

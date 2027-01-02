@@ -338,6 +338,23 @@ async function tickGroup(name, group, { find = findCandidates, force = false, no
     target: tickets => route(tickets, group) });
 }
 
+/* A project's open PRs that conflict with the base (conflicts.auto): conflicts.js starts a run for each. */
+const CONFLICTS = 'conflicts ';
+function tickConflicts(repo, cfg, { force = false, now = Date.now(), notify = notifyDesktop, conflictScan = require('./conflicts').scan } = {}) {
+  const key = `${CONFLICTS}${cfg.project.slug}`;
+  const state = readState();
+  const last = (state.groups || {})[key];
+  if (!force && last && now - last < cfg.scheduler.interval_min * 60000 * 0.8) return { picked: [], skipped: [], error: null, throttled: true };
+  state.groups = { ...(state.groups || {}), [key]: now };
+  writeState(state);
+  const problems = config.problems(cfg);
+  const r = problems.length ? { error: `.conveyor/config.yml: ${problems.join('; ')}` } : conflictScan({ repo: cfg.project.repo, cfg });
+  if (r.error) return failed({ stateKey: key, label: key, error: r.error, now, force, notify });
+  recordResult(key, null, now, key);
+  if (r.started.length) notify({ title: 'Conveyor: resolving merge conflicts', body: r.started.join(', ') });
+  return { picked: r.started, skipped: r.skipped, error: null };
+}
+
 /* Everything configured, once. Used by conveyor_poll. */
 async function pollAll(resolveRepo, opts = {}) {
   const out = [];
@@ -349,6 +366,16 @@ async function pollAll(resolveRepo, opts = {}) {
   };
   let repo = null, cfg = null;
   try { repo = resolveRepo(); cfg = config.load(repo); } catch { }
+  // Before new tickets: a PR that conflicts is work already done, waiting to land.
+  const conflictRepos = new Map();
+  if (cfg && cfg.conflicts.auto) conflictRepos.set(path.resolve(cfg.project.repo).toLowerCase(), [repo, cfg]);
+  for (const g of Object.values(loadGroups())) for (const p of Object.values(g.repos)) {
+    try { const c = config.load(p); if (c.conflicts.auto) conflictRepos.set(path.resolve(p).toLowerCase(), [p, c]); } catch { }
+  }
+  for (const [p, c] of conflictRepos.values()) {
+    const key = `${CONFLICTS}${c.project.slug}`;
+    out.push([key, await guard(key, key, () => tickConflicts(p, c, opts))]);
+  }
   if (cfg && cfg.scheduler.enabled) out.push(['this project', await guard(null, path.basename(cfg.project.repo), () => tick(repo, opts))]);
   for (const [name, g] of Object.entries(loadGroups())) out.push([name, await guard(name, `group ${name}`, () => tickGroup(name, g, opts))]);
   return out;
@@ -361,7 +388,7 @@ function health() {
   const out = [];
   if (s.last_tick || s.last_error) out.push({ name: s.name || 'this project', last_tick: s.last_tick || null, ...pick(s) });
   const gh = s.group_health || {};
-  for (const n of new Set([...Object.keys(s.groups || {}), ...Object.keys(gh)])) out.push({ name: `group ${n}`, last_tick: (s.groups || {})[n] || null, ...pick(gh[n] || {}) });
+  for (const n of new Set([...Object.keys(s.groups || {}), ...Object.keys(gh)])) out.push({ name: n.startsWith(CONFLICTS) ? n : `group ${n}`, last_tick: (s.groups || {})[n] || null, ...pick(gh[n] || {}) });
   return out;
 }
 
@@ -415,5 +442,5 @@ function describe(r) {
   return out.join('\n');
 }
 
-module.exports = { findCandidatesClaude, tick, tickGroup, pollAll, startLoop, buildJql, parseKeys, parseTickets, route, loadGroups, describe, describeHealth, health, age,
+module.exports = { findCandidatesClaude, tick, tickGroup, tickConflicts, pollAll, startLoop, buildJql, parseKeys, parseTickets, route, loadGroups, describe, describeHealth, health, age,
   findCandidates, mcpServerConfig, FAIL_NOTIFY_AFTER, DONE_LABELS };

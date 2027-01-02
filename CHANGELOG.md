@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased: merge conflicts on open PRs
+
+- **Conveyor resolves its own PRs' merge conflicts.** When another ticket's PR is merged and an open one now conflicts, a
+  conflict run merges the base into the PR branch, has one agent (`conveyor-conflict-resolver`) settle the conflicted files
+  from both tickets and plans, reviews and tests the result, and pushes it to the same PR.
+- **`conflicts.auto: true`** looks for them at every poll (GitHub, off by default, works without the Jira scheduler).
+  **`conveyor_resume` with `only: "conflicts"`** does it by hand, on GitLab too.
+- **Nothing is pushed unless review passes and both tickets' tests are green.** The push is never forced. A PR comment
+  says how each file was settled.
+- Tickets that contradict each other are left for a person, as is a PR after `conflicts.max_attempts` (2) failed tries.
+- New model key `agents.models.conflict_resolver` (opus).
+
 ## Unreleased: why a slot is stuck, and slots inside each project, in the panel
 
 - **A stuck slot shows its root cause**: what stopped its run in the run's own words, or what kept a finished run from

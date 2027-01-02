@@ -86,7 +86,7 @@ export const STEPS: { label: string; stages: string[] }[] = [
   { label: 'Classify', stages: ['CLASSIFY'] },
   { label: 'Slot', stages: ['CLAIM', 'CLAIMED'] },
   { label: 'Plan', stages: ['PLAN', 'PLAN_GATE'] },
-  { label: 'Build', stages: ['IMPLEMENT', 'TESTS', 'GOALS'] },
+  { label: 'Build', stages: ['IMPLEMENT', 'TESTS', 'GOALS', 'RESOLVE'] },
   { label: 'Review', stages: ['REVIEW'] },
   { label: 'Test', stages: ['SUITE'] },
   { label: 'MR', stages: ['OPEN_ITEMS', 'NEEDS_HELP', 'SHIP'] },

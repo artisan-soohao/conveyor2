@@ -325,7 +325,9 @@ switch (cmd) {
     const gated = cfg.stages && cfg.stages.plan && cfg.stages.plan.approval === 'gated';
     const upTo = byTicket ? (gated && !(checkpoints.PLAN && checkpoints.PLAN.approved) ? 'CLASSIFY' : 'PLAN') : null;
     const suiteOnly = task.only === 'suite';
+    const conflictFix = task.only === 'conflicts';
     const result = suiteOnly ? resume.suiteOnly({ checkpoints })
+      : conflictFix ? resume.conflictFix({ checkpoints })
       : resume.evaluate({ checkpoints, current, sourceConfigHash: resume.configHash(src.config), dir: live.workspace && live.workspace.path,
         planApproved, upTo });
     const { journal, copied, plan } = resume.carryOver({ live, src, runDir, result, onlyKept: byTicket });
@@ -334,9 +336,10 @@ switch (cmd) {
       journal.suite_only = true;
       journal.fix_loops_used = Math.max(journal.fix_loops_used || 0, (cfg.stages && cfg.stages.review && cfg.stages.review.max_fix_loops) ?? 2);
     }
+    if (conflictFix) { journal.conflict_fix = true; journal.fix_loops_used = 0; }   // a fresh fix budget for the merged code
     if (planApproved && journal.checkpoints.PLAN) journal.checkpoints.PLAN = { ...journal.checkpoints.PLAN, approved: true };
     journal.resume = {
-      from: src.id, requested: task.resume_of || null, reason: task.resume_reason || null, only: suiteOnly ? 'suite' : undefined, resume_at: result.resume_at, step: resume.STEP[result.resume_at],
+      from: src.id, requested: task.resume_of || null, reason: task.resume_reason || null, only: suiteOnly ? 'suite' : conflictFix ? 'conflicts' : undefined, resume_at: result.resume_at, step: resume.STEP[result.resume_at],
       kept: result.kept, redo: result.redo, copied, plan, legacy_source: legacy, at: new Date().toISOString(),
       ticket_compared: !!current.ticket_fp, pr_url: result.resume_at === 'DONE' ? (checkpoints.SHIP && checkpoints.SHIP.pr_url) || null : undefined,
     };
