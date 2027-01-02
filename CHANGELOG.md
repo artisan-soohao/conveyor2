@@ -11,6 +11,9 @@
   says how each file was settled.
 - Tickets that contradict each other are left for a person, as is a PR after `conflicts.max_attempts` (2) failed tries.
 - New model key `agents.models.conflict_resolver` (opus).
+- **No more terminal windows during a run (Windows).** The suite step opened three each time (two `git` calls and
+  `classify-red`), and Windows Terminal often left them on screen. Those, the reviewer, `conveyor_doctor` and the updater now
+  start with a hidden console.
 
 ## Unreleased: why a slot is stuck, and slots inside each project, in the panel
 

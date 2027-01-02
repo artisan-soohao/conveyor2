@@ -8,7 +8,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const { which, git, sh, IS_WIN } = require('../engine/lib/common');
+const { which, git, sh, IS_WIN, hiddenConsole } = require('../engine/lib/common');
 const config = require('../engine/lib/config');
 const slots = require('../engine/lib/slots');
 const standards = require('../engine/lib/standards');
@@ -29,7 +29,7 @@ function doctor({ repo, runGuardrailSuite = true }) {
   const claude = claudeBin();
   if (!claude) block('tools', 'the `claude` CLI was not found', 'install Claude Code, or set CONVEYOR2_CLAUDE to its full path');
   else {
-    const v = spawnSync(claude, ['--version'], { encoding: 'utf8', timeout: 30000, shell: IS_WIN && /\.(cmd|bat)$/i.test(claude) });
+    const v = spawnSync(claude, ['--version'], hiddenConsole({ encoding: 'utf8', timeout: 30000, shell: IS_WIN && /\.(cmd|bat)$/i.test(claude) }));
     if (v.status === 0) ok('tools', `claude ${String(v.stdout).trim()} at ${claude}`);
     else warn('tools', `claude found at ${claude} but --version failed`, 'check it runs from a terminal');
   }
@@ -68,7 +68,7 @@ function doctor({ repo, runGuardrailSuite = true }) {
   if (cfg.scm.provider === 'github') {
     const gh = which('gh');
     if (!gh) warn('pr', 'gh (GitHub CLI) not found', 'install gh and run gh auth login, or have a GitHub MCP connected');
-    else if (spawnSync(gh, ['auth', 'status'], { encoding: 'utf8', timeout: 30000 }).status === 0) ok('pr', 'gh is signed in');
+    else if (spawnSync(gh, ['auth', 'status'], hiddenConsole({ encoding: 'utf8', timeout: 30000 })).status === 0) ok('pr', 'gh is signed in');
     else warn('pr', 'gh is not signed in', 'run gh auth login');
   } else if (cfg.scm.provider === 'gitlab') {
     warn('pr', 'merge requests are opened through your GitLab MCP; this check cannot see it', 'make sure a GitLab MCP with create_merge_request or save_merge_request (the official GitLab server) works in Claude Code (no glab needed)');
@@ -131,7 +131,7 @@ function doctor({ repo, runGuardrailSuite = true }) {
   // Guardrails: every deny must deny.
   if (runGuardrailSuite) {
     const suite = path.join(__dirname, '..', 'engine', 'tests', 'guardrails', 'run.js');
-    const r = spawnSync(process.execPath, [suite], { encoding: 'utf8', timeout: 300000 });
+    const r = spawnSync(process.execPath, [suite], hiddenConsole({ encoding: 'utf8', timeout: 300000 }));
     const m = (r.stdout || '').match(/(\d+) passed, (\d+) failed/);
     if (r.status === 0 && m) ok('guardrails', `conformance suite: ${m[1]} passed`);
     else block('guardrails', `conformance suite failed${m ? ` (${m[2]} failures)` : ''}`, 'a guardrail is not enforcing; do not run tasks until fixed');

@@ -33,6 +33,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { hiddenConsole } = require('../../../lib/common');
 
 const IS_TEST_PATH = /(^|\/)(tests?|spec|__tests__|integration_test)\/|[._-](test|spec)\.[a-z]+$|Test\.php$/i;
 /* What each language's runner collects as a test file, by its own naming convention. */
@@ -55,7 +56,7 @@ const readJson = (p, d) => { try { return JSON.parse(fs.readFileSync(p, 'utf8'))
 const q = s => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
 function git(cwd, args) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+  const r = spawnSync('git', args, hiddenConsole({ cwd, encoding: 'utf8' }));
   return r.status === 0 ? r.stdout.split('\n').map(s => s.trim()).filter(Boolean) : [];
 }
 

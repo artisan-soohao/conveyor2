@@ -245,7 +245,7 @@ async function reviewAndSuite(ctx) {
       if (ctx.stopped()) return writeOutcome(ctx, { status: 'stopped' });
       const output = fs.existsSync(outFile) ? fs.readFileSync(outFile, 'utf8') : '';
       const cr = spawnSync(process.execPath, [path.join(ctx.engineDir, 'skills', 'run', 'lib', 'classify-red.js'),
-        '--exit-code', String(s.code == null ? 1 : s.code), '--config', path.join(ctx.runDir, 'resolved-config.json')], { input: output, encoding: 'utf8' });
+        '--exit-code', String(s.code == null ? 1 : s.code), '--config', path.join(ctx.runDir, 'resolved-config.json')], hiddenConsole({ input: output, encoding: 'utf8' }));
       const verdict = (JSON.parse(cr.stdout || '{}') || {}).verdict || 'assertion';
       const suiteTail = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').slice(-3000);
       if (verdict === 'infra') return writeOutcome(ctx, { status: 'needs_help', reason: 'the suite failed for an environment reason (infra signature)', suite_tail: suiteTail });

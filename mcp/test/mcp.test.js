@@ -548,6 +548,19 @@ const runId = text => (text.match(/run ([a-z0-9-]+-\d{14}-[0-9a-f]{4})/) || [])[
     res = await sch.findCandidates(repo, sc, null, null);
     check(/^no project KB \(details: .*scheduler-search\.log\)$/.test(res.error || ''), 'a search error points at the log', JSON.stringify(res));
 
+    // Background code starts nothing with a visible window: a run with one such launch leaves terminal windows behind.
+    const bare = [], root = path.join(__dirname, '..', '..');
+    for (const d of ['engine', 'mcp']) for (const f of fs.readdirSync(path.join(root, d), { recursive: true }).map(x => path.join(d, x))) {
+      if (!f.endsWith('.js') || /[\\/](tests?|node_modules)[\\/]/.test(f) || path.basename(f) === 'setup.js') continue;   // setup runs in the user's own terminal
+      const L = fs.readFileSync(path.join(root, f), 'utf8').split('\n');
+      L.forEach((l, i) => {
+        if (!/\b(spawn|spawnSync|execFile|execFileSync|execSync)\(/.test(l) || /^\s*(\/\/|\*)/.test(l)) return;
+        if (/'(osascript|notify-send|ps|\/bin\/sh)'|spawnSync\(shell,/.test(l)) return;   // not on Windows
+        if (!/hiddenConsole|windowsHide|, opts\)/.test(L.slice(i, i + 6).join('\n'))) bare.push(`${f}:${i + 1}`);
+      });
+    }
+    check(!bare.length, 'every background process is started without a window', bare.join(', '));
+
     // Windows: the child must not get CREATE_NO_WINDOW (no console at all), or every
     // MCP server it starts opens its own terminal window. An inherited handle avoids it.
     const o = hiddenConsole({ stdio: ['ignore', 'pipe', 'pipe'] });

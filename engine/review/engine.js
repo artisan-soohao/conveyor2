@@ -36,6 +36,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { parseStream } = require('../lib/claude');
+const { hiddenConsole } = require('../lib/common');
 
 // ---------- args / env ----------
 function parseArgs(argv) {
@@ -72,7 +73,7 @@ function die(msg, code = 2) { log('ERROR: ' + msg); process.exit(code); }
 // ---------- git ----------
 const repo = path.resolve(args.repo || process.cwd());
 function git(gargs, opts = {}) {
-  const r = spawnSync('git', gargs, { cwd: repo, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+  const r = spawnSync('git', gargs, hiddenConsole({ cwd: repo, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }));
   if (r.status !== 0 && !opts.allowFail) die(`git ${gargs.join(' ')} failed: ${(r.stderr || '').trim()}`);
   return r.status === 0 ? r.stdout.trim() : null;
 }
@@ -125,10 +126,10 @@ function runAgent({ prompt, schema, model, tools, allowed, label, addDirs }) {
   log(`${label}: running ${model} (${CFG.effort})...`);
   // A .js "claude" (test stub) runs under this node.
   const [bin, binArgs] = /\.js$/i.test(CFG.claude) ? [process.execPath, [CFG.claude, ...a]] : [CFG.claude, a];
-  const r = spawnSync(bin, binArgs, {
+  const r = spawnSync(bin, binArgs, hiddenConsole({
     cwd: repo, input: prompt, encoding: 'utf8', env: childEnv,
-    timeout: CFG.timeoutS * 1000, maxBuffer: 512 * 1024 * 1024, windowsHide: true,
-  });
+    timeout: CFG.timeoutS * 1000, maxBuffer: 512 * 1024 * 1024,
+  }));
   mkdirp(path.join(STATE, 'transcripts'));
   const tPath = path.join(STATE, 'transcripts', `${Date.now()}-${label}.jsonl`);
   fs.writeFileSync(tPath, r.stdout || '');

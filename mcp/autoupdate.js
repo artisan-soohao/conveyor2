@@ -29,7 +29,7 @@ const { spawn, spawnSync } = require('child_process');
 const URL = process.env.CONVEYOR2_UPDATE_REPO || 'https://github.com/artisan-soohao/conveyor2.git';
 const THROTTLE_MS = 6 * 3600 * 1000;
 const LOCK_MS = 10 * 60 * 1000;
-const { home } = require('../engine/lib/common');
+const { home, hiddenConsole } = require('../engine/lib/common');
 const STATE_FILE = () => path.join(home(), 'update.json');
 
 const read = () => { try { return JSON.parse(fs.readFileSync(STATE_FILE(), 'utf8')); } catch { return {}; } };
@@ -147,7 +147,7 @@ function install(sha, url) {
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
   const prefix = installPrefix(path.resolve(__dirname, '..'));
   const args = ['install', '-g', ...(prefix ? ['--prefix', prefix] : []), `git+${url.replace(/^git\+/, '')}#${sha}`];
-  const r = spawnSync(npm, args.map(a => process.platform === 'win32' && /\s/.test(a) ? `"${a}"` : a), { encoding: 'utf8', windowsHide: true, shell: process.platform === 'win32', timeout: 5 * 60 * 1000 });
+  const r = spawnSync(npm, args.map(a => process.platform === 'win32' && /\s/.test(a) ? `"${a}"` : a), hiddenConsole({ encoding: 'utf8', shell: process.platform === 'win32', timeout: 5 * 60 * 1000 }));
   if (r.status === 0) {
     // The new package's panel: setup.js is read from disk only now, so this is the new copy.
     try { require('./setup').setupPanel({}); } catch { }

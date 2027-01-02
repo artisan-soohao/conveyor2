@@ -47,7 +47,7 @@ function readJson(p, fallback) { try { return JSON.parse(fs.readFileSync(p, 'utf
 function journal() { const d = runDir(); return d ? readJson(path.join(d, 'journal.json'), null) : null; }
 function config() { const d = runDir(); return d ? readJson(path.join(d, 'resolved-config.json'), null) : null; }
 function cmdOf(input) { const ti = input.tool_input || {}; return String(ti.command || ti.cmd || ''); }
-function git(args, cwd) { try { return execFileSync('git', args, { cwd: cwd || process.cwd(), encoding: 'utf8' }); } catch { return ''; } }
+function git(args, cwd) { try { return execFileSync('git', args, { cwd: cwd || process.cwd(), encoding: 'utf8', windowsHide: true }); } catch { return ''; } }
 /* The STOP file (engine/lib/stop.js): while it exists nothing leaves the machine and no new agent starts. */
 const stopLib = require(path.join(__dirname, '..', '..', 'lib', 'stop'));
 function stopped() { return stopLib.stopped(config()); }
